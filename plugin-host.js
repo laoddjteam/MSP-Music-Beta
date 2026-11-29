@@ -225,8 +225,24 @@ class PluginHost {
     return { ok: true, granted: nextGranted };
   }
 
-  installMspx(file, options = {}) {
+  async installMspx(file, options = {}) {
     const pkg = require('./plugin-package');
+    // 未签名包需用户显式确认，开发调试才常用
+    if (!options.allowUnsigned && options.confirmUnsigned !== false) {
+      const buf = fs.readFileSync(file);
+      const entries = pkg.readZipEntries(buf);
+      if (!entries.has('signature.txt') && dialog) {
+        const r = await dialog.showMessageBox({
+          type: 'warning',
+          buttons: ['取消', '仍然安装'], defaultId: 0, cancelId: 0,
+          title: '未签名插件',
+          message: '这个插件没有签名，无法验证来源。',
+          detail: '继续安装意味着你信任该插件的来源。插件运行在隔离进程中，不能读取账号 Cookie。',
+        });
+        if (r.response !== 1) throw new Error('用户取消安装未签名插件');
+        options = { ...options, allowUnsigned: true };
+      }
+    }
     const result = pkg.installMspx(file, this.pluginsDir, options);
     this.saved = {};
     try { this.saved = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) || {}; } catch { /* ignore */ }

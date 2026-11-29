@@ -9,3 +9,4 @@ msp-server/.smoke/
 msp-server/.smoke*/
 .electron-test/
 .workbuddy/
+.plugin-keys/

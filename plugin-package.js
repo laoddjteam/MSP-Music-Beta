@@ -8,8 +8,11 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
+const LOCAL_PUBLIC_KEY = path.join(__dirname, '.plugin-keys', 'public.pem');
 const PUBLIC_KEY_PEM = process.env.MSP_PLUGIN_PUBLIC_KEY
-  || '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9p6q3sVkZ1YtQ0nXh7WmJ4cL8R2bN5dK0sA1fG3hT9uE=\n-----END PUBLIC KEY-----\n';
+  || (fs.existsSync(LOCAL_PUBLIC_KEY)
+    ? fs.readFileSync(LOCAL_PUBLIC_KEY, 'utf8')
+    : '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA9p6q3sVkZ1YtQ0nXh7WmJ4cL8R2bN5dK0sA1fG3hT9uE=\n-----END PUBLIC KEY-----\n');
 
 function canonical(obj) {
   if (Array.isArray(obj)) return obj.map(canonical);

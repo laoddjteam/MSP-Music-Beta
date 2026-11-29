@@ -16,6 +16,8 @@
     "dev:ui": "node build.mjs --watch",
     "watch:ui": "node build.mjs --watch",
     "version:set": "node scripts/set-version.mjs",
+    "plugin:keygen": "node tools/plugin-pack.mjs keygen",
+    "plugin:pack": "node tools/plugin-pack.mjs pack",
     "test:smoke": "electron . --nav-test",
     "test:unit": "node --test tests/*.test.mjs",
     "pack": "electron-builder --dir",
