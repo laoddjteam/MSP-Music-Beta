@@ -7036,6 +7036,7 @@
     const biliView = $2("bili-view");
     const audioView = $2("audio-view");
     const tuneView = $2("tune-view");
+    const pluginsView = $2("plugins-view");
     const favoritesList = $2("favorites-list");
     const favoritesEmpty = $2("favorites-empty");
     const favoritesCount = $2("favorites-count");
@@ -7047,7 +7048,7 @@
     const searchCount = $2("search-count");
     const searchBackBtn = $2("search-back-btn");
     const refreshLibBtn = $2("refresh-lib-btn");
-    const allViews = [homeView, playlistView, playerView, settingsView, searchView, albumView, recommendView, recentView, favoritesView, biliView, audioView, tuneView, historyView, bcView, clView, fvView];
+    const allViews = [homeView, playlistView, playerView, settingsView, searchView, albumView, recommendView, recentView, favoritesView, biliView, audioView, tuneView, pluginsView, historyView, bcView, clView, fvView];
     const isAndroid = /Android/i.test(navigator.userAgent);
     if (isAndroid) document.body.classList.add("is-android");
     (function setupTitlebar() {
@@ -7145,10 +7146,10 @@
     const navTune = $2("nav-tune");
     const navBili = $2("nav-bili");
     const settingsBtn = $2("settings-btn");
-    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, settings: settingsBtn };
+    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, plugins: $2("nav-plugins"), settings: settingsBtn };
     const navIndicator = $2("nav-indicator");
     const sidebarNav = $2("sidebar-nav");
-    const SB_NAV_KEYS = ["home", "bili", "playlist", "album", "favorites", "audio", "tune"];
+    const SB_NAV_KEYS = ["home", "bili", "playlist", "album", "favorites", "audio", "tune", "plugins"];
     let sbIndicatorInit = false;
     let sbActiveKey = null;
     function positionNavIndicator(key) {
@@ -7295,6 +7296,10 @@
         setActiveNav("tune");
         initTuneView();
       } },
+      plugins: { el: pluginsView, nav: "plugins", activate: () => {
+        setActiveNav("plugins");
+        refreshSidePlugins();
+      } },
       bili: { el: biliView, nav: "bili", activate: () => {
         setActiveNav("bili");
         initBiliView();
@@ -7332,6 +7337,79 @@
     }
     function showTuneView() {
       views.show("tune");
+    }
+    function showPluginsView() {
+      views.show("plugins");
+    }
+    async function refreshSidePlugins() {
+      const box = $2("side-plugin-list");
+      const note = $2("plugin-active-note");
+      if (!box) return;
+      box.textContent = "";
+      const api = window.electronAPI || {};
+      if (!api.pluginList) {
+        box.textContent = "\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u63D2\u4EF6";
+        return;
+      }
+      try {
+        const list = await api.pluginList();
+        const active = list.filter((p) => p.status !== "disabled");
+        if (note) note.textContent = active.length ? `\u5DF2\u542F\u7528 ${active.length} \u4E2A\u63D2\u4EF6\uFF0C\u6B63\u5728\u53C2\u4E0E\u97F3\u6E90 / \u6B4C\u8BCD\u5904\u7406\u3002` : "\u5F53\u524D\u6CA1\u6709\u542F\u7528\u63D2\u4EF6\uFF0C\u529F\u80FD\u7531\u5185\u7F6E\u5B9E\u73B0\u63D0\u4F9B\u3002";
+        if (!list.length) {
+          box.textContent = "\u672A\u53D1\u73B0\u63D2\u4EF6";
+          return;
+        }
+        list.forEach((p) => {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);";
+          const info = document.createElement("div");
+          info.style.cssText = "flex:1;min-width:0;";
+          const title = document.createElement("div");
+          title.style.cssText = "font-size:14px;font-weight:600;color:var(--text);";
+          title.textContent = `${p.name}  v${p.version}`;
+          const desc = document.createElement("div");
+          desc.style.cssText = "font-size:12px;color:var(--text-3);margin-top:4px;line-height:1.6;";
+          const caps = p.permissions.map((x) => x.startsWith("http:proxy:") ? `\u8BBF\u95EE ${x.slice(11)}` : x).join(" \xB7 ");
+          desc.textContent = `ID: ${p.id}\u3000|\u3000\u80FD\u529B: ${caps || "\u65E0"}\u3000|\u3000\u72B6\u6001: ${p.status}`;
+          const activeTag = document.createElement("div");
+          activeTag.style.cssText = "font-size:11.5px;color:var(--accent);margin-top:4px;";
+          activeTag.textContent = p.id === "com.msp.bilibili" ? "\u6B63\u5728\u4E3A B\u7AD9\u641C\u7D22/\u70ED\u95E8/\u64AD\u653E\u5730\u5740\u63D0\u4F9B\u670D\u52A1" : p.id === "com.msp.lrclib" ? "\u6B63\u5728\u4E3A\u7F3A\u5931\u6B4C\u8BCD\u7684\u6B4C\u66F2\u63D0\u4F9B LRCLIB \u6B4C\u8BCD" : "";
+          info.appendChild(title);
+          info.appendChild(desc);
+          if (activeTag.textContent) info.appendChild(activeTag);
+          const btn = document.createElement("button");
+          btn.className = "fm-btn";
+          btn.textContent = p.status === "disabled" ? "\u542F\u7528" : "\u7981\u7528";
+          btn.addEventListener("click", async () => {
+            if (p.status !== "disabled") await api.pluginSetEnabled(p.id, false);
+            else {
+              const c = api.pluginConfirmPermissions ? await api.pluginConfirmPermissions(p.id) : { ok: true };
+              if (!c.ok) return;
+              await api.pluginSetEnabled(p.id, true);
+            }
+            refreshSidePlugins();
+          });
+          row.appendChild(info);
+          row.appendChild(btn);
+          box.appendChild(row);
+        });
+      } catch (e) {
+        box.textContent = "\u63D2\u4EF6\u5217\u8868\u8BFB\u53D6\u5931\u8D25: " + e.message;
+      }
+    }
+    const sideInstallBtn = $2("side-plugin-install");
+    if (sideInstallBtn) {
+      const fileInput = $2("side-plugin-file");
+      sideInstallBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const api = window.electronAPI || {};
+        if (!api.pluginInstall) return;
+        const r = await api.pluginInstall(file.path);
+        if (r && r.id) refreshSidePlugins();
+        fileInput.value = "";
+      });
     }
     function showBiliView() {
       views.show("bili");
@@ -8249,6 +8327,7 @@
     navBili.addEventListener("click", showBiliView);
     navAudio.addEventListener("click", showAudioView);
     navTune.addEventListener("click", showTuneView);
+    $2("nav-plugins").addEventListener("click", showPluginsView);
     favoritesBackBtn.addEventListener("click", showHomeView);
     $2("sync-netease-btn").addEventListener("click", () => syncOnlineFavorites("netease"));
     $2("sync-qq-btn").addEventListener("click", () => syncOnlineFavorites("qq"));

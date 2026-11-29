@@ -1108,7 +1108,19 @@ const MusicMetaFetcher = {
     }
     if (!lyrics && (local.artist || local.title)) {
       await sleep(API_DELAY_MS);
-      lyrics = await this.searchLRCLib(local.artist, local.title);
+      // 插件优先：LRCLIB 歌词由 com.msp.lrclib 隔离插件提供，失败回退内置实现
+      try {
+        const r = await pluginHost.call('com.msp.lrclib', 'lyrics.resolve', {
+          title: displayTitle || local.title,
+          artist: (corrected && corrected.artist) || local.artist,
+        });
+        if (r && r.ok && r.value && r.value.syncedLyrics) {
+          lyrics = { ...r.value, source: 'lrclib-plugin' };
+        }
+      } catch (e) {
+        console.warn('[plugin] LRCLIB 歌词不可用，使用内置实现:', e.message);
+      }
+      if (!lyrics) lyrics = await this.searchLRCLib(local.artist, local.title);
       if (lyrics) {
         // LRCLIB 多为繁体，转换为简体
         lyrics.syncedLyrics = lrcToSimplified(lyrics.syncedLyrics);

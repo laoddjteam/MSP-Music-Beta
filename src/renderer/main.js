@@ -6877,6 +6877,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     const biliView = $('bili-view');
     const audioView = $('audio-view');
     const tuneView = $('tune-view');
+    const pluginsView = $('plugins-view');
     const favoritesList = $('favorites-list');
     const favoritesEmpty = $('favorites-empty');
     const favoritesCount = $('favorites-count');
@@ -6888,7 +6889,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     const searchCount = $('search-count');
     const searchBackBtn = $('search-back-btn');
     const refreshLibBtn = $('refresh-lib-btn');
-    const allViews = [homeView, playlistView, playerView, settingsView, searchView, albumView, recommendView, recentView, favoritesView, biliView, audioView, tuneView, historyView, bcView, clView, fvView];
+    const allViews = [homeView, playlistView, playerView, settingsView, searchView, albumView, recommendView, recentView, favoritesView, biliView, audioView, tuneView, pluginsView, historyView, bcView, clView, fvView];
 
     // ── 自定义标题栏窗口控制 ──
     const isAndroid = /Android/i.test(navigator.userAgent);
@@ -6989,12 +6990,12 @@ import { scoreMvResults } from '../lib/match.mjs';
     const navTune = $('nav-tune');
     const navBili = $('nav-bili');
     const settingsBtn = $('settings-btn');
-    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, settings: settingsBtn };
+    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, plugins: $('nav-plugins'), settings: settingsBtn };
 
     // ── 侧栏滑动指示条：在 #sidebar-nav 内按钮背后滑移；设置按钮在 footer，不参与 ──
     const navIndicator = $('nav-indicator');
     const sidebarNav = $('sidebar-nav');
-    const SB_NAV_KEYS = ['home', 'bili', 'playlist', 'album', 'favorites', 'audio', 'tune'];
+    const SB_NAV_KEYS = ['home', 'bili', 'playlist', 'album', 'favorites', 'audio', 'tune', 'plugins'];
     let sbIndicatorInit = false;   // 首次定位不做滑动动画
     let sbActiveKey = null;        // 当前高亮的导航项（供尺寸变化时重定位）
     function positionNavIndicator(key) {
@@ -7127,6 +7128,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       } },
       audio: { el: audioView, nav: 'audio', activate: () => { setActiveNav('audio'); initAudioSettings(); } },
       tune: { el: tuneView, nav: 'tune', activate: () => { setActiveNav('tune'); initTuneView(); } },
+      plugins: { el: pluginsView, nav: 'plugins', activate: () => { setActiveNav('plugins'); refreshSidePlugins(); } },
       bili: { el: biliView, nav: 'bili', activate: () => { setActiveNav('bili'); initBiliView(); } },
       recommend: { el: recommendView },
       recent: { el: recentView },
@@ -7149,6 +7151,72 @@ import { scoreMvResults } from '../lib/match.mjs';
     function showSettingsView() { views.show('settings'); }
     function showAudioView() { views.show('audio'); }
     function showTuneView() { views.show('tune'); }
+    function showPluginsView() { views.show('plugins'); }
+
+    // ── 侧栏「插件」视图：显示能力、启用状态、安装 ──
+    async function refreshSidePlugins() {
+      const box = $('side-plugin-list');
+      const note = $('plugin-active-note');
+      if (!box) return;
+      box.textContent = '';
+      const api = window.electronAPI || {};
+      if (!api.pluginList) { box.textContent = '当前版本不支持插件'; return; }
+      try {
+        const list = await api.pluginList();
+        const active = list.filter((p) => p.status !== 'disabled');
+        if (note) note.textContent = active.length
+          ? `已启用 ${active.length} 个插件，正在参与音源 / 歌词处理。`
+          : '当前没有启用插件，功能由内置实现提供。';
+        if (!list.length) { box.textContent = '未发现插件'; return; }
+        list.forEach((p) => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);';
+          const info = document.createElement('div');
+          info.style.cssText = 'flex:1;min-width:0;';
+          const title = document.createElement('div');
+          title.style.cssText = 'font-size:14px;font-weight:600;color:var(--text);';
+          title.textContent = `${p.name}  v${p.version}`;
+          const desc = document.createElement('div');
+          desc.style.cssText = 'font-size:12px;color:var(--text-3);margin-top:4px;line-height:1.6;';
+          const caps = p.permissions.map((x) => x.startsWith('http:proxy:') ? `访问 ${x.slice(11)}` : x).join(' · ');
+          desc.textContent = `ID: ${p.id}　|　能力: ${caps || '无'}　|　状态: ${p.status}`;
+          const activeTag = document.createElement('div');
+          activeTag.style.cssText = 'font-size:11.5px;color:var(--accent);margin-top:4px;';
+          activeTag.textContent = p.id === 'com.msp.bilibili' ? '正在为 B站搜索/热门/播放地址提供服务'
+            : p.id === 'com.msp.lrclib' ? '正在为缺失歌词的歌曲提供 LRCLIB 歌词' : '';
+          info.appendChild(title); info.appendChild(desc);
+          if (activeTag.textContent) info.appendChild(activeTag);
+          const btn = document.createElement('button');
+          btn.className = 'fm-btn';
+          btn.textContent = p.status === 'disabled' ? '启用' : '禁用';
+          btn.addEventListener('click', async () => {
+            if (p.status !== 'disabled') await api.pluginSetEnabled(p.id, false);
+            else {
+              const c = api.pluginConfirmPermissions ? await api.pluginConfirmPermissions(p.id) : { ok: true };
+              if (!c.ok) return;
+              await api.pluginSetEnabled(p.id, true);
+            }
+            refreshSidePlugins();
+          });
+          row.appendChild(info); row.appendChild(btn);
+          box.appendChild(row);
+        });
+      } catch (e) { box.textContent = '插件列表读取失败: ' + e.message; }
+    }
+    const sideInstallBtn = $('side-plugin-install');
+    if (sideInstallBtn) {
+      const fileInput = $('side-plugin-file');
+      sideInstallBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const api = window.electronAPI || {};
+        if (!api.pluginInstall) return;
+        const r = await api.pluginInstall(file.path);
+        if (r && r.id) refreshSidePlugins();
+        fileInput.value = '';
+      });
+    }
     function showBiliView() { views.show('bili'); }
 
     // ── 音频输出 / 调音台 ──
@@ -8028,6 +8096,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     navBili.addEventListener('click', showBiliView);
     navAudio.addEventListener('click', showAudioView);
     navTune.addEventListener('click', showTuneView);
+    $('nav-plugins').addEventListener('click', showPluginsView);
     favoritesBackBtn.addEventListener('click', showHomeView);
     // 在线收藏同步按钮
     $('sync-netease-btn').addEventListener('click', () => syncOnlineFavorites('netease'));
