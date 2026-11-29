@@ -18,6 +18,7 @@ const mmRaw = require('music-metadata');
 const mpvEngine = require('./mpv-engine');
 const libraryDb = require('./db');
 const pluginHost = require('./plugin-host').host;
+const updateState = require('./update-state');
 
 // 防止登录页（QQ等）检测到自动化环境，须在 app ready 前设置
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
@@ -3735,6 +3736,76 @@ ipcMain.on('request-song-info', (event, filePath) => {
   enqueueMetaRequest(filePath, event.sender);
 });
 
+// 版本号唯一来源：package.json → app.getVersion() → 渲染层 data-app-version 节点
+ipcMain.handle('app:version', () => app.getVersion());
+
+/** U2/U3：安装器写入 phase=staged 后，由应用退出时调 updater.exe 做原子替换 */
+function pendingUpdatePath(installDir) {
+  return path.join(installDir, '.msp-update', 'pending', 'install-manifest.json');
+}
+async function maybeApplyPendingUpdate() {
+  try {
+    const installDir = path.dirname(app.getAppPath());
+    const state = updateState.read(installDir);
+    if (!state || state.phase !== 'staged') return false;
+    if (!fs.existsSync(pendingUpdatePath(installDir))) {
+      updateState.setPhase(installDir, 'done');
+      return false;
+    }
+    const incoming = JSON.parse(fs.readFileSync(pendingUpdatePath(installDir), 'utf8'));
+    const decision = updateState.decide(state.version, incoming.version, incoming);
+    if (decision.action === 'reject' || decision.action === 'confirm') {
+      updateState.setPhase(installDir, 'done');
+      return false;
+    }
+    const updater = path.join(installDir, 'updater', 'swap.exe');
+    if (!fs.existsSync(updater)) return false;
+    updateState.setPhase(installDir, 'closing', { version: incoming.version });
+    // 退出后启动独立替换进程：主进程不再占用自己的 exe
+    setTimeout(() => {
+      try { spawn(updater, ['--swap', installDir], { detached: true, stdio: 'ignore' }).unref(); }
+      catch (e) { console.warn('[updater] 启动失败:', e.message); }
+    }, 300);
+    setTimeout(() => app.quit(), 500);
+    return true;
+  } catch (e) {
+    console.warn('[updater] 检测失败:', e.message);
+    return false;
+  }
+}
+ipcMain.handle('update:status', () => {
+  try {
+    const installDir = path.dirname(app.getAppPath());
+    return updateState.read(installDir) || { version: app.getVersion(), phase: 'done' };
+  } catch { return { version: app.getVersion(), phase: 'done' }; }
+});
+ipcMain.handle('update:install', async (_e, file) => {
+  try {
+    const pluginPackage = require('./plugin-package');
+    const buf = fs.readFileSync(file);
+    const entries = pluginPackage.readZipEntries(buf);
+    const m = entries.get('install-manifest.json');
+    if (!m) return { ok: false, error: '安装包缺少 install-manifest.json' };
+    const manifest = JSON.parse(m.toString('utf8'));
+    const installDir = path.dirname(app.getAppPath());
+    const current = updateState.read(installDir);
+    const decision = updateState.decide(current && current.version, manifest.version, manifest);
+    if (decision.action === 'reject') return { ok: false, error: decision.reason };
+    const pending = path.join(installDir, '.msp-update', 'pending');
+    fs.mkdirSync(pending, { recursive: true });
+    for (const [name, data] of entries) {
+      if (name.endsWith('/')) continue;
+      const rel = path.normalize(name).replace(/^(\.\.[/\\])+/, '');
+      const dest = path.join(pending, rel);
+      if (!dest.startsWith(path.resolve(pending) + path.sep)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, data);
+    }
+    updateState.setPhase(installDir, 'staged', { version: manifest.version });
+    return { ok: true, version: manifest.version };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
 // ───────────────────────── 独立服务器连接 ─────────────────────────
 
 function serverProfilePath() {
@@ -3771,6 +3842,33 @@ function normalizeServerAddress(input) {
   return s;
 }
 
+/** S4 TOFU：首次连接记住服务器指纹，之后变更即拒绝（防止中间人替换证书/密钥） */
+async function verifyServerFingerprint(base, session) {
+  try {
+    const resp = await axios({
+      url: base + '/api/v1/fingerprint',
+      method: 'GET',
+      headers: session && session.access_token ? { Authorization: 'Bearer ' + session.access_token } : {},
+      timeout: 8000,
+      validateStatus: () => true,
+    });
+    if (resp.status !== 200 || !resp.data || !resp.data.fingerprint) return { ok: true, skipped: true };
+    const fp = String(resp.data.fingerprint);
+    const profile = readServerProfile();
+    if (profile.fingerprint && profile.fingerprint !== fp) {
+      return { ok: false, error: '服务器指纹已变更，请确认是否连接到了正确的服务器' };
+    }
+    if (!profile.fingerprint) {
+      profile.fingerprint = fp;
+      profile.fingerprintAt = Date.now();
+      writeServerProfile(profile);
+    }
+    return { ok: true, fingerprint: fp };
+  } catch (e) {
+    return { ok: true, skipped: true }; // 旧服务器没有该接口时不影响登录
+  }
+}
+
 ipcMain.handle('server:get-profile', () => readServerProfile());
 ipcMain.handle('server:set-mode', (_e, mode) => {
   const p = readServerProfile();
@@ -3798,6 +3896,8 @@ ipcMain.handle('server:login', async (_e, opts) => {
     }
     const session = { address: base, ...resp.data };
     writeServerSession(session);
+    const fp = await verifyServerFingerprint(base, session);
+    if (!fp.ok) return { ok: false, error: fp.error };
     const profile = { ...readServerProfile(), mode: 'server', address: base, account: String((opts && opts.account) || '').trim() };
     writeServerProfile(profile);
     return { ok: true, profile, user: resp.data.user };
@@ -4493,6 +4593,7 @@ if (!gotSingleLock) {
 
   app.whenReady().then(async () => {
     await libraryDb.init(app.getPath('userData'));
+    if (await maybeApplyPendingUpdate()) return;
     // 插件系统在曲库就绪后加载；插件失败不影响主程序启动
     try {
       pluginHost.init({

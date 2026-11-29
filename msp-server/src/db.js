@@ -244,8 +244,14 @@ function writeAudit({ userId, action, ip, ua, ok }) {
       String(ua || '').slice(0, 200), ok ? 1 : 0);
 }
 
+/** 只读查询（供 bin/audit.js 等运维工具使用；禁止外部传任意 SQL） */
+function queryAudit(limit = 100) {
+  return db.prepare('SELECT ts, user_id, action, ip, ua, ok FROM audit ORDER BY ts DESC LIMIT ?')
+    .all(Math.max(1, Math.min(Number(limit) || 100, 1000)));
+}
+
 module.exports = {
-  init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers,
+  init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers, queryAudit,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

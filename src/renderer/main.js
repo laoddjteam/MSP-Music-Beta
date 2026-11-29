@@ -8,6 +8,16 @@ import { formatTime, formatDuration } from '../lib/time.mjs';
 import { parseLRC, parseLRCMap, mergeLyricsTranslation, stripLrcTags } from '../lib/lrc.mjs';
 import { scoreMvResults } from '../lib/match.mjs';
 
+  // 版本号从 package.json 经 app:version 注入，界面不再硬编码
+  (async function injectAppVersion() {
+    try {
+      const v = window.electronAPI && window.electronAPI.appVersion
+        ? await window.electronAPI.appVersion() : '';
+      if (!v) return;
+      document.querySelectorAll('[data-app-version]').forEach((el) => { el.textContent = 'v' + v; });
+    } catch (e) { /* 保留 HTML 中的回退版本 */ }
+  })();
+
   (function () {
     try {
       // 播放栏布局：默认右侧停靠列；仅显式存 'bottom' 时使用底部经典模式
@@ -7920,6 +7930,71 @@ import { scoreMvResults } from '../lib/match.mjs';
     })();
 
 
+    async function refreshUpdateStatus() {
+      const el = $('update-status');
+      if (!el) return;
+      const api = window.electronAPI || {};
+      if (!api.updateStatus) { el.textContent = '当前版本不支持更新状态显示'; return; }
+      try {
+        const s = await api.updateStatus();
+        const label = { done: '已安装', staged: '待更新', closing: '正在准备', swapping: '正在替换', verifying: '正在校验', rolled_back: '已回滚' }[s.phase] || s.phase;
+        el.textContent = `当前版本 v${s.version || '?'} · 状态：${label}${s.lastUpdate ? ` · 上次更新 ${s.lastUpdate.from} → ${s.lastUpdate.to}` : ''}`;
+      } catch { el.textContent = '更新状态读取失败'; }
+    }
+
+    // ── 插件管理（设置 → 插件）──
+    async function refreshPluginUI() {
+      const box = $('plugin-list');
+      if (!box) return;
+      box.textContent = '';
+      const api = window.electronAPI || {};
+      if (!api.pluginList) { box.textContent = '当前版本不支持插件管理'; return; }
+      const list = await api.pluginList();
+      if (!list.length) { box.textContent = '未发现插件'; return; }
+      list.forEach((p) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);';
+        const info = document.createElement('div');
+        info.style.cssText = 'flex:1;min-width:0;';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:13px;font-weight:600;color:var(--text);';
+        title.textContent = `${p.name} · v${p.version}`;
+        const sub = document.createElement('div');
+        sub.style.cssText = 'font-size:11.5px;color:var(--text-3);margin-top:3px;';
+        sub.textContent = `${p.id} · ${p.runtime} · ${p.status} · 权限: ${p.permissions.join(', ') || '无'}`;
+        info.appendChild(title); info.appendChild(sub);
+        const btn = document.createElement('button');
+        btn.className = 'fm-btn';
+        btn.textContent = p.status === 'disabled' ? '启用' : '禁用';
+        btn.addEventListener('click', async () => {
+          if (p.status !== 'disabled') {
+            await api.pluginSetEnabled(p.id, false);
+          } else {
+            const confirm = api.pluginConfirmPermissions ? await api.pluginConfirmPermissions(p.id) : { ok: true };
+            if (!confirm.ok) return;
+            await api.pluginSetEnabled(p.id, true);
+          }
+          refreshPluginUI();
+        });
+        row.appendChild(info); row.appendChild(btn);
+        box.appendChild(row);
+      });
+    }
+    const pluginInstallBtn = $('plugin-install-btn');
+    if (pluginInstallBtn) {
+      const fileInput = $('plugin-install-file');
+      pluginInstallBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const api = window.electronAPI || {};
+        if (!api.pluginInstall) return;
+        const result = await api.pluginInstall(file.path);
+        if (result && result.id) refreshPluginUI();
+        fileInput.value = '';
+      });
+    }
+
     /** 设置标签页定义：key → { onOpen } */
     const SETTINGS_SUB_PAGES = {
       dirs: { onOpen: () => { renderDirsList(); syncFmDirSelect(); if (fmDir) renderFileManager(); else { fmContent.style.display = 'none'; fmShowMsg('请先添加音乐文件夹'); } } },
@@ -7927,6 +8002,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       playback: { onOpen: () => {} },
       theme: { onOpen: () => {} },
       accounts: { onOpen: () => refreshAccountsUI() },
+      plugins: { onOpen: () => { refreshPluginUI(); refreshUpdateStatus(); } },
       about: { onOpen: () => {} },
       logs: { onOpen: () => initLogViewer() },
     };
@@ -7970,6 +8046,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     $('menu-preview').addEventListener('click', () => showSettingsSub('preview'));
     $('menu-playback').addEventListener('click', () => showSettingsSub('playback'));
     $('menu-theme').addEventListener('click', () => showSettingsSub('theme'));
+    $('menu-plugins').addEventListener('click', () => showSettingsSub('plugins'));
     $('menu-about').addEventListener('click', () => showSettingsSub('about'));
     $('menu-logs').addEventListener('click', () => showSettingsSub('logs'));
     $('menu-accounts').addEventListener('click', () => showSettingsSub('accounts'));

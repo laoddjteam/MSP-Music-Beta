@@ -52,6 +52,13 @@ function load() {
     dataDir,
     mediaDir: resolveDir(env('MSP_MEDIA_DIR', raw.mediaDir || './music'), base),
     allowOrigin: String(env('MSP_ALLOW_ORIGIN', raw.allowOrigin || '')),
+    // S4：公网部署时由 Caddy/nginx 终止 TLS；这里只声明期望值并输出 HSTS 头
+    publicUrl: String(env('MSP_PUBLIC_URL', raw.publicUrl || '')),
+    hsts: env('MSP_HSTS', raw.hsts || 'disabled') !== 'disabled',
+    hstsMaxAge: Number(env('MSP_HSTS_MAX_AGE', raw.hstsMaxAge || 31536000)),
+    // 登录失败锁定策略（审计与权限复核用）
+    lockThreshold: Number(env('MSP_LOCK_THRESHOLD', raw.lockThreshold || 10)),
+    lockMinutes: Number(env('MSP_LOCK_MINUTES', raw.lockMinutes || 15)),
     dbPath: path.join(dataDir, 'music-library.db'),
     secretPath: path.join(dataDir, 'server.key'),
   };

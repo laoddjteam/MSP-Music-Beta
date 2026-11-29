@@ -14,6 +14,8 @@
     "start": "electron .",
     "build:ui": "node build.mjs",
     "dev:ui": "node build.mjs --watch",
+    "watch:ui": "node build.mjs --watch",
+    "version:set": "node scripts/set-version.mjs",
     "test:smoke": "electron . --nav-test",
     "test:unit": "node --test tests/*.test.mjs",
     "pack": "electron-builder --dir",
@@ -38,7 +40,11 @@
       "plugin-host.js",
       "plugin-preload.js",
       "plugins/**",
-      "dist/**"
+      "install-manifest.json",
+      "update-state.js",
+      "updater/**",
+      "dist/**",
+      "dist/*.map"
     ],
     "extraResources": [
       {

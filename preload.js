@@ -7,6 +7,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  /** 应用版本（唯一来源 package.json），用于界面版本号显示 */
+  appVersion: () => ipcRenderer.invoke('app:version'),
+
   /** 打开文件夹选择对话框，返回音频文件列表 */
   selectFolder: () => ipcRenderer.invoke('select-folder'),
 
@@ -234,4 +237,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pluginList: () => ipcRenderer.invoke('plugin:list'),
   pluginSetEnabled: (id, enabled) => ipcRenderer.invoke('plugin:set-enabled', id, enabled),
   pluginCall: (id, method, args) => ipcRenderer.invoke('plugin:call', id, method, args),
+  pluginConfirmPermissions: (id) => ipcRenderer.invoke('plugin:confirm-permissions', id),
+  pluginInstall: (file) => ipcRenderer.invoke('plugin:install', file),
+  updateStatus: () => ipcRenderer.invoke('update:status'),
+  updateInstall: (file) => ipcRenderer.invoke('update:install', file),
 });

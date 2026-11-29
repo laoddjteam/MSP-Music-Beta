@@ -21,6 +21,7 @@ function createGateway(cfg, secret) {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': body.length,
       ...(cfg.allowOrigin ? { 'Access-Control-Allow-Origin': cfg.allowOrigin } : {}),
+      ...(cfg.hsts ? { 'Strict-Transport-Security': `max-age=${cfg.hstsMaxAge}; includeSubDomains` } : {}),
       ...extra,
     });
     res.end(body);
@@ -110,6 +111,11 @@ function createGateway(cfg, secret) {
     }
 
     if (p === '/api/v1/health') return sendJson(res, 200, { ok: true, time: db.now() });
+    if (p === '/api/v1/fingerprint') {
+      const der = crypto.createPublicKey(secret).export({ type: 'spki', format: 'der' });
+      const digest = crypto.createHash('sha256').update(der).digest('hex').toUpperCase().match(/.{1,4}/g).join(':');
+      return sendJson(res, 200, { publicUrl: cfg.publicUrl || '', fingerprint: digest, algorithm: 'SHA256-SPKI' });
+    }
     if (p === '/api/v1/info') {
       return sendJson(res, 200, {
         name: 'MSP Music Server', apiVersion: 1, needsOwner: !db.ownerExists(),

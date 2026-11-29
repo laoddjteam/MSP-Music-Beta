@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const electron = require('electron');
-const { ipcMain, utilityProcess } = electron || {};
+const { ipcMain, utilityProcess, dialog } = electron || {};
 
 const API_VERSION = 1;
 const ACTIVATE_TIMEOUT = 5000;
@@ -20,6 +20,7 @@ try { axios = require('axios'); } catch { /* 使用内置 fetch */ }
 function perms(p) { return (p.manifest && p.manifest.permissions) || p.permissions || []; }
 const METHOD_PERMISSIONS = {
   'http.json': (p) => perms(p).some((x) => x.startsWith('http:proxy:')),
+  'lyrics.resolve': (p) => perms(p).includes('lyrics:provide'),
   'sources.search': (p) => perms(p).includes('sources:provide'),
   'sources.resolveStream': (p) => perms(p).includes('sources:provide'),
   'bilibili.popular': (p) => perms(p).includes('sources:provide'),
@@ -177,6 +178,62 @@ class PluginHost {
     return this.list();
   }
 
+  /** 首次启用或权限升级时弹窗确认，结果写入 granted 数组 */
+  async confirmPermissions(id, { browserWindow = null } = {}) {
+    const p = this.plugins.get(id);
+    if (!p) throw new Error(`未知插件: ${id}`);
+    const requested = p.manifest.permissions || [];
+    const state = this.saved[id] || {};
+    const granted = state.granted || [];
+    const pending = requested.filter((x) => !granted.includes(x));
+    if (!pending.length) return { ok: true, granted };
+
+    const labels = {
+      'lyrics:provide': '提供歌词',
+      'meta:provide': '补全元数据',
+      'sources:provide': '注册音源',
+      'player:observe': '读取播放状态',
+      'player:control': '控制播放',
+      'library:read': '读取曲库索引',
+      'library:write': '写入收藏/历史',
+      'fs:userData': '插件私有目录读写',
+      'fs:music': '读取本地音乐文件',
+      'ui:view': '注册页面',
+      'ui:slot': '挂载界面插槽',
+    };
+    const text = pending.map((x) => {
+      if (x.startsWith('http:proxy:')) return `✓ 访问 ${x.slice('http:proxy:'.length)}`;
+      return `✓ ${labels[x] || x}`;
+    }).join('\n');
+    const detail = `${p.manifest.name} v${p.manifest.version}\n\n将获得以下权限：\n${text}\n\n你可以在设置页随时撤销。`;
+    let answer = 1; // 无窗口时默认拒绝（fail-closed）
+    if (browserWindow && dialog) {
+      const res = await dialog.showMessageBox(browserWindow, {
+        type: 'question',
+        buttons: ['取消', '启用'],
+        defaultId: 0, cancelId: 0,
+        title: `启用插件 ${p.manifest.name}`,
+        message: '确认插件权限',
+        detail,
+      });
+      answer = res.response;
+    }
+    if (answer !== 1) return { ok: false, granted };
+    const nextGranted = [...granted, ...pending];
+    this.saved[id] = { ...state, granted: nextGranted };
+    this.persist();
+    return { ok: true, granted: nextGranted };
+  }
+
+  installMspx(file, options = {}) {
+    const pkg = require('./plugin-package');
+    const result = pkg.installMspx(file, this.pluginsDir, options);
+    this.saved = {};
+    try { this.saved = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) || {}; } catch { /* ignore */ }
+    this.scan();
+    return result;
+  }
+
   stop(p) {
     if (p.child && !p.child.killed) {
       try { p.child.kill(); } catch { /* ignore */ }
@@ -303,6 +360,8 @@ class PluginHost {
 
   registerIpc() {
     ipcMain.handle('plugin:list', () => this.list());
+    ipcMain.handle('plugin:confirm-permissions', (_e, id) => this.confirmPermissions(id));
+    ipcMain.handle('plugin:install', (_e, file) => this.installMspx(file));
     ipcMain.handle('plugin:set-enabled', (_e, id, enabled) => this.setEnabled(id, !!enabled));
     ipcMain.handle('plugin:call', async (_e, id, method, args) => {
       try {

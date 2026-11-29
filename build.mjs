@@ -45,6 +45,7 @@ await esbuild.build({
   format: 'iife',
   target: ['chrome130'],
   minify: false,
+  sourcemap: true,
   logLevel: 'info',
 });
 

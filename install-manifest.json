@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "product": "MSPMusic-Beta",
+  "version": "26.11.28",
+  "channel": "stable",
+  "minVersion": "",
+  "files": [
+    "main.js",
+    "preload.js",
+    "index.html",
+    "db.js",
+    "plugin-host.js",
+    "plugin-package.js",
+    "providers/registry.js",
+    "update-state.js",
+    "dist/renderer.js",
+    "dist/app.css"
+  ]
+}

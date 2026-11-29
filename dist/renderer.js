@@ -541,6 +541,16 @@
   }
 
   // src/renderer/main.js
+  (async function injectAppVersion() {
+    try {
+      const v = window.electronAPI && window.electronAPI.appVersion ? await window.electronAPI.appVersion() : "";
+      if (!v) return;
+      document.querySelectorAll("[data-app-version]").forEach((el) => {
+        el.textContent = "v" + v;
+      });
+    } catch (e) {
+    }
+  })();
   (function() {
     try {
       if (store.getItem("msp-player-layout") !== "bottom") {
@@ -8122,6 +8132,81 @@
         applyDspLive();
       });
     })();
+    async function refreshUpdateStatus() {
+      const el = $2("update-status");
+      if (!el) return;
+      const api = window.electronAPI || {};
+      if (!api.updateStatus) {
+        el.textContent = "\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u66F4\u65B0\u72B6\u6001\u663E\u793A";
+        return;
+      }
+      try {
+        const s = await api.updateStatus();
+        const label = { done: "\u5DF2\u5B89\u88C5", staged: "\u5F85\u66F4\u65B0", closing: "\u6B63\u5728\u51C6\u5907", swapping: "\u6B63\u5728\u66FF\u6362", verifying: "\u6B63\u5728\u6821\u9A8C", rolled_back: "\u5DF2\u56DE\u6EDA" }[s.phase] || s.phase;
+        el.textContent = `\u5F53\u524D\u7248\u672C v${s.version || "?"} \xB7 \u72B6\u6001\uFF1A${label}${s.lastUpdate ? ` \xB7 \u4E0A\u6B21\u66F4\u65B0 ${s.lastUpdate.from} \u2192 ${s.lastUpdate.to}` : ""}`;
+      } catch {
+        el.textContent = "\u66F4\u65B0\u72B6\u6001\u8BFB\u53D6\u5931\u8D25";
+      }
+    }
+    async function refreshPluginUI() {
+      const box = $2("plugin-list");
+      if (!box) return;
+      box.textContent = "";
+      const api = window.electronAPI || {};
+      if (!api.pluginList) {
+        box.textContent = "\u5F53\u524D\u7248\u672C\u4E0D\u652F\u6301\u63D2\u4EF6\u7BA1\u7406";
+        return;
+      }
+      const list = await api.pluginList();
+      if (!list.length) {
+        box.textContent = "\u672A\u53D1\u73B0\u63D2\u4EF6";
+        return;
+      }
+      list.forEach((p) => {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);";
+        const info = document.createElement("div");
+        info.style.cssText = "flex:1;min-width:0;";
+        const title = document.createElement("div");
+        title.style.cssText = "font-size:13px;font-weight:600;color:var(--text);";
+        title.textContent = `${p.name} \xB7 v${p.version}`;
+        const sub = document.createElement("div");
+        sub.style.cssText = "font-size:11.5px;color:var(--text-3);margin-top:3px;";
+        sub.textContent = `${p.id} \xB7 ${p.runtime} \xB7 ${p.status} \xB7 \u6743\u9650: ${p.permissions.join(", ") || "\u65E0"}`;
+        info.appendChild(title);
+        info.appendChild(sub);
+        const btn = document.createElement("button");
+        btn.className = "fm-btn";
+        btn.textContent = p.status === "disabled" ? "\u542F\u7528" : "\u7981\u7528";
+        btn.addEventListener("click", async () => {
+          if (p.status !== "disabled") {
+            await api.pluginSetEnabled(p.id, false);
+          } else {
+            const confirm = api.pluginConfirmPermissions ? await api.pluginConfirmPermissions(p.id) : { ok: true };
+            if (!confirm.ok) return;
+            await api.pluginSetEnabled(p.id, true);
+          }
+          refreshPluginUI();
+        });
+        row.appendChild(info);
+        row.appendChild(btn);
+        box.appendChild(row);
+      });
+    }
+    const pluginInstallBtn = $2("plugin-install-btn");
+    if (pluginInstallBtn) {
+      const fileInput = $2("plugin-install-file");
+      pluginInstallBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const api = window.electronAPI || {};
+        if (!api.pluginInstall) return;
+        const result = await api.pluginInstall(file.path);
+        if (result && result.id) refreshPluginUI();
+        fileInput.value = "";
+      });
+    }
     const SETTINGS_SUB_PAGES = {
       dirs: { onOpen: () => {
         renderDirsList();
@@ -8138,6 +8223,10 @@
       theme: { onOpen: () => {
       } },
       accounts: { onOpen: () => refreshAccountsUI() },
+      plugins: { onOpen: () => {
+        refreshPluginUI();
+        refreshUpdateStatus();
+      } },
       about: { onOpen: () => {
       } },
       logs: { onOpen: () => initLogViewer() }
@@ -8175,6 +8264,7 @@
     $2("menu-preview").addEventListener("click", () => showSettingsSub("preview"));
     $2("menu-playback").addEventListener("click", () => showSettingsSub("playback"));
     $2("menu-theme").addEventListener("click", () => showSettingsSub("theme"));
+    $2("menu-plugins").addEventListener("click", () => showSettingsSub("plugins"));
     $2("menu-about").addEventListener("click", () => showSettingsSub("about"));
     $2("menu-logs").addEventListener("click", () => showSettingsSub("logs"));
     $2("menu-accounts").addEventListener("click", () => showSettingsSub("accounts"));
@@ -10666,3 +10756,4 @@
     init();
   })();
 })();
+//# sourceMappingURL=renderer.js.map
