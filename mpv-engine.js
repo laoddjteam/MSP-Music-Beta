@@ -37,6 +37,16 @@ class MpvEngine extends EventEmitter {
     this.device = null;
     /** 当前 mpv 内部播放列表位置（观察属性），用于 Gapless 推进判断 */
     this._playingPos = -1;
+    /** ReplayGain 模式：track | album | no */
+    this.replaygain = 'no';
+    /** ReplayGain 前置增益 dB（-15..15） */
+    this.rgPreamp = 0;
+    /** ReplayGain 防削波 */
+    this.rgClip = true;
+    /** 缓冲档位：low(低延迟) | balanced(平衡) | stable(稳定) */
+    this.bufferProfile = 'balanced';
+    /** 低负载模式：降低缓存、关闭 Gapless */
+    this.lowPower = false;
   }
 
   /** 定位引擎可执行文件（打包后 extraResources 与开发目录双路径） */
@@ -66,6 +76,11 @@ class MpvEngine extends EventEmitter {
       this.lastError = '未找到 mpv 引擎（bin/mpv/mpv.exe）';
       return false;
     }
+    // 根据缓冲档位与低负载模式决定缓存参数
+    const cacheMap = { low: ['--cache=yes', '--cache-secs=5', '--audio-buffer=0.05'],
+                       balanced: ['--cache=yes', '--cache-secs=30'],
+                       stable: ['--cache=yes', '--cache-secs=120', '--audio-buffer=0.5'] };
+    const cacheArgs = cacheMap[this.bufferProfile] || cacheMap.balanced;
     const args = [
       '--idle=yes',
       '--no-terminal',
@@ -74,15 +89,20 @@ class MpvEngine extends EventEmitter {
       '--ao=wasapi',
       '--audio-exclusive=yes',      // WASAPI 独占
       '--audio-channels=auto',      // 按 DAC 支持的最大声道布局打开：5.1/7.1 原生直通（auto-safe 会保守限制到立体声）
-      '--gapless-audio=weak',
-      '--replaygain=no',
+      this.lowPower ? '--gapless-audio=no' : '--gapless-audio=weak',
+      '--input-media-keys=no',     // 不向 Windows SMTC 注册 mpv 自己的会话（否则系统弹窗显示"未知应用"+文件图标）；媒体会话统一由 Electron mediaSession 接管
+      `--replaygain=${this.replaygain}`,
+      `--replaygain-preamp=${this.rgPreamp}`,
+      this.rgClip ? '--replaygain-clip=yes' : '--replaygain-clip=no',
       '--audio-normalize-downmix=no',
       '--keep-open=no',
       '--force-window=no',
       '--volume=100',
-      '--cache=yes',                // 启用磁盘缓存，避免大文件反复读盘
-      '--cache-secs=30',            // 缓存 30 秒，平衡内存与读取
+      ...cacheArgs,
     ];
+    if (this.lowPower) {
+      args.push('--vd-lavc-threads=1'); // 降低解码线程数
+    }
     // 用户指定输出设备（默认自动选择系统默认渲染端点）
     if (this.device) args.push(`--audio-device=${this.device}`);
     args.push(`--input-ipc-server=\\\\.\\pipe\\${this.pipeName}`);
@@ -259,6 +279,37 @@ class MpvEngine extends EventEmitter {
     if (d === this.device) return;
     this.device = d;
     if (this.ready) await this.quit();
+  }
+
+  /** 设置 ReplayGain；返回是否需要重启引擎才能完全生效 */
+  async setReplayGain({ mode, preamp, clip } = {}) {
+    if (typeof mode === 'string') this.replaygain = ['track', 'album', 'no'].includes(mode) ? mode : 'no';
+    if (Number.isFinite(+preamp)) this.rgPreamp = Math.max(-15, Math.min(15, +preamp));
+    if (typeof clip === 'boolean') this.rgClip = clip;
+    if (!this.ready) return { needRestart: false };
+    // 尝试运行时下發，mpv 在下一曲 loadfile 时应用
+    await this.command(['set', 'replaygain', this.replaygain]);
+    await this.command(['set', 'replaygain-preamp', String(this.rgPreamp)]);
+    await this.command(['set', 'replaygain-clip', this.rgClip ? 'yes' : 'no']);
+    return { needRestart: true }; // 建议重启当前播放以立即生效
+  }
+
+  /** 设置缓冲档位：low | balanced | stable */
+  async setBufferProfile(profile) {
+    if (!['low', 'balanced', 'stable'].includes(profile)) return { needRestart: false };
+    if (this.bufferProfile === profile) return { needRestart: false };
+    this.bufferProfile = profile;
+    if (this.ready) await this.quit();
+    return { needRestart: true };
+  }
+
+  /** 设置低负载模式 */
+  async setLowPower(on) {
+    const v = !!on;
+    if (this.lowPower === v) return { needRestart: false };
+    this.lowPower = v;
+    if (this.ready) await this.quit();
+    return { needRestart: true };
   }
 
   /** 枚举 WASAPI 输出设备（解析 `--audio-device=help` 文本） */

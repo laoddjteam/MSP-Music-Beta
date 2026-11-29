@@ -21,6 +21,8 @@ const libraryDb = require('./db');
 
 // 防止登录页（QQ等）检测到自动化环境，须在 app ready 前设置
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+// Windows 系统媒体控件（SMTC）身份：必须在 ready 前设置，否则媒体弹窗显示"未知应用"
+app.setAppUserModelId('MSPMusic');
 // ── 性能优化（v26.9.14）──
 // 旧版曾用 disable-gpu-compositing 规避个别 GPU 驱动的 damage 跟踪失效，
 // 但该开关强制所有 UI 走 CPU 软件合成，导致播放时 CPU 占用 30%+、风扇狂转。
@@ -862,6 +864,51 @@ const MusicMetaFetcher = {
     return dataUrl;
   },
 
+  /** ⑦b iTunes Search API：无需登录、国内直连，作为 QQ 接口失效后的封面/专辑来源 */
+  async fetchItunes(artist, title) {
+    const term = [artist, title].filter(Boolean).join(' ');
+    if (!term) return null;
+    try {
+      const resp = await axios.get('https://itunes.apple.com/search', {
+        params: { term, entity: 'song', limit: 6 },
+        headers: { 'User-Agent': UA_BROWSER },
+        timeout: 10000,
+      });
+      const list = resp.data && resp.data.results;
+      if (!list || list.length === 0) return null;
+      let best = null;
+      let bestScore = -1;
+      for (const t of list) {
+        const cand = {
+          title: t.trackName,
+          artist: t.artistName,
+          album: t.collectionName || null,
+          duration: t.trackTimeMillis ? Math.round(t.trackTimeMillis / 1000) : null,
+          artwork: t.artworkUrl100 ? t.artworkUrl100.replace('100x100bb', '600x600bb') : null,
+        };
+        const sc = scoreCandidate(cand, artist || '', title || '');
+        if (sc > bestScore) { bestScore = sc; best = cand; }
+      }
+      if (!best || bestScore < 0.4) {
+        console.warn(`[iTunes] 最佳匹配得分过低(${bestScore < 0 ? 0 : bestScore.toFixed(2)})，放弃`);
+        return null;
+      }
+      best.score = bestScore;
+      return best;
+    } catch (err) {
+      console.warn(`[fetchItunes] 请求失败: ${err.message}`);
+      return null;
+    }
+  },
+
+  /** ⑦c iTunes 封面：artworkUrl（已改写为 600x600）→ data URL */
+  async fetchItunesCover(artworkUrl) {
+    if (!artworkUrl) return null;
+    const dataUrl = await downloadImageAsDataUrl(artworkUrl);
+    if (dataUrl) console.log('[iTunes] 封面获取成功');
+    return dataUrl;
+  },
+
   /** ⑧ QQ 音乐歌词：同步 LRC + 简体翻译（base64 编码） */
   async fetchQQLyrics(songmid) {
     if (!songmid) return null;
@@ -989,6 +1036,29 @@ const MusicMetaFetcher = {
       }
     }
 
+    // 3b. iTunes（QQ 接口失效后的替代源：无需登录、国内直连、自带高清封面）
+    if (!coverUrl && (local.artist || local.title)) {
+      await sleep(API_DELAY_MS);
+      const itSong = await this.fetchItunes(
+        (corrected && corrected.artist) || local.artist,
+        (corrected && corrected.title) || local.title
+      );
+      if (itSong) {
+        console.log(`[getFullSongInfo] iTunes 匹配得分: ${itSong.score.toFixed(2)} → ${itSong.artist} - ${itSong.title} [${itSong.album}]`);
+        if (!corrected) {
+          corrected = hadTags
+            ? { title: local.title, artist: local.artist, album: local.album || itSong.album }
+            : { title: itSong.title || local.title, artist: itSong.artist || local.artist, album: itSong.album || local.album };
+        } else if (!corrected.album) {
+          corrected.album = itSong.album;
+        }
+        if (itSong.artwork) {
+          await sleep(API_DELAY_MS);
+          coverUrl = await this.fetchItunesCover(itSong.artwork);
+        }
+      }
+    }
+
     // 4. 仍未获得封面 → MusicBrainz + Cover-Art-Archive
     if (!coverUrl && (local.artist || local.title)) {
       await sleep(MB_DELAY_MS);
@@ -1110,6 +1180,7 @@ function getBilibiliCookie() {
 // 网易云 weapi 加密（/weapi/* 端点需要 params + encSecKey）
 // ============================================================
 const crypto = require('crypto');
+const http = require('http');
 const WEAPI_KEY = '0CoJUm6Qyw8W8jud';
 const WEAPI_IV = Buffer.from('0102030405060708', 'utf8');
 const WEAPI_PUBKEY = '010001';
@@ -1395,6 +1466,164 @@ const NeteaseAPI = {
     saveAccounts();
   },
 
+  /** 统一 weapi POST 请求（收藏同步 / 账号信息共用） */
+  async weapiPost(url, obj, cookie) {
+    const finalCookie = cookie ? `${cookie}; os=pc; appver=2.9.7` : 'os=pc; appver=2.9.7';
+    const { params, encSecKey } = weapi(obj);
+    const resp = await axios.post(
+      url,
+      new URLSearchParams({ params, encSecKey }).toString(),
+      {
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://music.163.com/',
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Cookie': finalCookie,
+        },
+        timeout: 15000,
+      }
+    );
+    return resp.data;
+  },
+
+  /** 同步「我喜欢的音乐」收藏列表（需要已登录） */
+  async syncFavorites() {
+    const cookie = getNeteaseCookie();
+    if (!cookie) return { needLogin: true, message: '未登录网易云，请先在设置中登录' };
+    try {
+      // 1) 获取账号 UID
+      const profile = await this.weapiPost('https://music.163.com/weapi/nuser/account/get', {}, cookie);
+      const uid = profile && profile.account && profile.account.id;
+      console.log('[Netease] syncFavorites uid:', uid, 'code:', profile && profile.code);
+      if (!uid) return { ok: false, message: '获取账号信息失败，登录态可能已过期' };
+
+      // 2) 获取喜欢列表（歌曲 ID 数组）
+      const likeResp = await this.weapiPost('https://music.163.com/weapi/song/like/show', { uid }, cookie);
+      let ids = likeResp && likeResp.ids;
+      console.log('[Netease] syncFavorites likelist code:', likeResp && likeResp.code, 'count:', ids ? ids.length : 'null');
+
+      // 兜底：likelist 接口对部分账号返回 404/空，改走用户歌单 → 「我喜欢的音乐」(specialType=5)
+      if ((!ids || !ids.length) && likeResp && likeResp.code !== 200) {
+        console.log('[Netease] likelist 不可用，尝试歌单兜底');
+        try {
+          const plResp = await this.weapiPost('https://music.163.com/weapi/user/playlist', { uid, limit: 100, offset: 0 }, cookie);
+          const playlists = plResp && plResp.playlist;
+          const favPl = Array.isArray(playlists) ? (playlists.find(p => p.specialType === 5) || playlists[0]) : null;
+          if (favPl && favPl.id) {
+            const detailResp = await this.weapiPost(
+              'https://music.163.com/weapi/v6/playlist/detail',
+              { id: String(favPl.id), n: 1000, s: 8 },
+              cookie
+            );
+            const trackIds = detailResp && detailResp.playlist && detailResp.playlist.trackIds;
+            if (Array.isArray(trackIds) && trackIds.length) {
+              ids = trackIds.map(t => t.id);
+              console.log('[Netease] 歌单兜底成功, count:', ids.length);
+            }
+          }
+        } catch (e2) {
+          console.warn('[Netease] 歌单兜底失败:', e2.message);
+        }
+      }
+      if (!ids || !ids.length) return { ok: true, songs: [], debug: `uid=${uid} code=${likeResp && likeResp.code} ids=${ids ? ids.length : 'null'}` };
+
+      // 3) 分批获取歌曲详情（weapi v3/song/detail 单批上限约 1000，保险起见 500 一批）
+      const allSongs = [];
+      const batchSize = 500;
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const batchIds = ids.slice(i, i + batchSize);
+        const detail = await this.weapiPost(
+          'https://music.163.com/weapi/v3/song/detail',
+          { c: JSON.stringify(batchIds.map(id => ({ id }))) },
+          cookie
+        );
+        const songs = detail && detail.songs;
+        if (!songs) continue;
+        allSongs.push(...songs.map(s => ({
+          id: s.id,
+          name: s.name,
+          artist: (s.ar || []).map(a => a.name).join('/'),
+          album: s.al && s.al.name,
+          duration: s.dt ? Math.round(s.dt / 1000) : null,
+          cover: s.al && s.al.picUrl ? s.al.picUrl.replace(/^http:/, 'https:') + '?param=300y300' : null,
+        })));
+      }
+      return { ok: true, songs: allSongs };
+    } catch (e) {
+      console.warn('[Netease] 同步收藏失败:', e.message);
+      return { ok: false, message: `同步失败: ${e.message}` };
+    }
+  },
+
+  /** 收藏 / 取消收藏单曲（写入云端「我喜欢的音乐」；需要已登录） */
+  async likeSong(id, like) {
+    const cookie = getNeteaseCookie();
+    if (!cookie) return { needLogin: true, message: '未登录网易云，请先在设置中登录' };
+    if (!id) return { ok: false, message: '缺少歌曲 ID' };
+    try {
+      // 写接口必须带 csrf_token（来自登录 Cookie 的 __csrf）
+      const csrf = (cookie.match(/(?:^|;\s*)__csrf=([^;]+)/) || [])[1] || '';
+      const data = {
+        alg: 'itembased',
+        trackId: String(id),
+        like: !!like,
+        time: '3',
+      };
+      if (csrf) data.csrf_token = csrf;
+      const resp = await this.weapiPost('https://music.163.com/weapi/radio/like', data, cookie);
+      const code = resp && resp.code;
+      console.log('[Netease] likeSong id=', id, 'like=', !!like, 'code=', code);
+      if (code === 200) return { ok: true };
+      return { ok: false, message: `网易云返回 code=${code}`, code };
+    } catch (e) {
+      console.warn('[Netease] 收藏同步失败:', e.message);
+      return { ok: false, message: e.message };
+    }
+  },
+
+  /** 获取每日私人推荐歌曲（需要已登录；v2 接口为主，v1 兜底） */
+  async recommendSongs(limit = 20) {
+    const cookie = getNeteaseCookie();
+    if (!cookie) return { needLogin: true, songs: [] };
+    try {
+      let list = null;
+      // v2：当前客户端每日推荐接口，返回 data.dailySongs
+      try {
+        const d = await this.weapiPost('https://music.163.com/weapi/v2/discovery/recommend/songs', {}, cookie);
+        const daily = d && d.data && d.data.dailySongs;
+        if (Array.isArray(daily) && daily.length) list = daily;
+      } catch (e1) { /* 降级 v1 */ }
+      // v1 兜底：返回 recommend 数组
+      if (!list) {
+        const d = await this.weapiPost('https://music.163.com/weapi/v1/discovery/recommend/songs', {}, cookie);
+        if (d && Array.isArray(d.recommend) && d.recommend.length) list = d.recommend;
+      }
+      if (!list || !list.length) return { ok: true, songs: [] };
+      return {
+        ok: true,
+        // v2 dailySongs 用旧字段名 artists/album/duration；cloudsearch 用 ar/al/dt，这里兼容两者
+        songs: list.slice(0, limit).map((s) => {
+          const arRaw = s.ar || s.artists || [];
+          const alRaw = s.al || s.album || null;
+          const dtRaw = s.dt || s.duration || null;
+          return {
+            id: s.id,
+            name: s.name,
+            artist: arRaw.map((a) => a.name).join('/'),
+            album: alRaw && alRaw.name,
+            duration: dtRaw ? Math.round(dtRaw / 1000) : null,
+            cover: alRaw && alRaw.picUrl ? alRaw.picUrl.replace(/^http:/, 'https:') + '?param=300y300' : null,
+            fee: s.fee || 0,
+            playable: !(s.privilege && s.privilege.plLevel === 'none'),
+          };
+        }),
+      };
+    } catch (err) {
+      console.warn('[Netease] 推荐获取失败:', err.message);
+      return { ok: false, songs: [], message: err.message };
+    }
+  },
+
   status() {
     const a = loadAccounts();
     if (a.netease && a.netease.cookie) {
@@ -1411,6 +1640,10 @@ function getQQCookie() {
   const a = loadAccounts();
   return (a.qq && a.qq.cookie) || '';
 }
+function getKugouCookie() {
+  const a = loadAccounts();
+  return (a.kugou && a.kugou.cookie) || '';
+}
 // QQ 登录 ptqrtoken 计算
 function qqHash33(str) {
   let hash = 0;
@@ -1418,6 +1651,57 @@ function qqHash33(str) {
     hash += (hash << 5) + str.charCodeAt(i);
   }
   return hash & 0x7fffffff;
+}
+
+/** Cookie 字符串 → 小写键映射（值里可能含 "="，保留剩余部分） */
+function parseQQCookie(cookie) {
+  const jar = {};
+  String(cookie || '').split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx < 0) return;
+    jar[part.slice(0, idx).trim().toLowerCase()] = part.slice(idx + 1).trim();
+  });
+  return jar;
+}
+
+/** QQ 网页 CSRF（bkn）：只吃 skey / qqmusic_key 这类登录票据 */
+function qqCsrfHash(value) {
+  let token = 5381;
+  for (let i = 0; i < value.length; i++) token = (token + (token << 5) + value.charCodeAt(i)) | 0;
+  return String(token & 0x7fffffff);
+}
+
+/** QQ 音乐网页签名 musics.fcg?sign=（zzc 算法，与官网播放器一致） */
+function qqSignRequest(body) {
+  const hash = crypto.createHash('sha1').update(body, 'utf8').digest('hex');
+  const part1 = [23, 14, 6, 36, 16, 7, 19].map((i) => hash[i]).join('');
+  const part2 = [16, 1, 32, 12, 19, 27, 8, 5].map((i) => hash[i]).join('');
+  const scramble = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179]
+    .map((v, i) => v ^ parseInt(hash.slice(i * 2, i * 2 + 2), 16));
+  const part3 = Buffer.from(scramble).toString('base64').replace(/[\\/+=]/g, '');
+  return `zzc${part1}${part3}${part2}`.toLowerCase();
+}
+
+/** 网页收藏身份：uin / 音乐凭证 authst / 登录类型（QQ=2、微信=1） */
+function qqWebCreds(cookie) {
+  const jar = parseQQCookie(cookie);
+  const keys = [jar.qqmusic_key, jar.qm_keyst, jar.musickey].filter((v) => v && v.trim());
+  const isWeChat = jar.login_type === '2'
+    || (jar.login_type !== '1' && (keys.some((v) => v.startsWith('W_X')) || !!jar.wxuin));
+  const authst = isWeChat
+    ? (keys.find((v) => v.startsWith('W_X')) || keys.find((v) => !v.startsWith('Q_H_L')) || '')
+    : (keys.find((v) => !v.startsWith('W_X')) || '');
+  const ids = isWeChat
+    ? [jar.wxuin, jar.musicid, jar.qqmusic_uin, jar.p_uin]
+    : [jar.qqmusic_uin, jar.uin, jar.musicid, jar.p_uin];
+  const raw = ids.find((v) => /^o?\d+$/i.test(v || '') && !/^o?0+$/i.test(v)) || '';
+  return {
+    jar,
+    uin: raw.replace(/^o/i, '').replace(/^0+/, ''),
+    authst,
+    isWeChat,
+    tmeLoginType: isWeChat ? 1 : 2,
+  };
 }
 
 /** 手动跟随重定向链，合并每一跳的 Set-Cookie（同名 cookie 后跳覆盖前跳） */
@@ -1465,6 +1749,71 @@ const QQAPI = {
     }
   },
 
+  /**
+   * 用 ptlogin 得到的 Cookie 在 y.qq.com 完成一次 SSO 换取音乐票据（qm_keyst / qqmusic_key）。
+   * QQ 扫码通道是纯 HTTP 请求，拿不到网页登录后由站点下发的音乐票据；收藏写接口需要它。
+   */
+  completeWebLogin(cookieStr) {
+    const pairs = String(cookieStr || '').split(';')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => {
+        const i = s.indexOf('=');
+        return i > 0 ? { name: s.slice(0, i), value: s.slice(i + 1) } : null;
+      })
+      .filter(Boolean);
+    if (!pairs.length) return Promise.resolve(cookieStr);
+
+    return new Promise((resolve) => {
+      let win = null;
+      let timer = 0;
+      let done = false;
+      const finish = async (sess) => {
+        if (done) return;
+        done = true;
+        clearInterval(timer);
+        let merged = cookieStr;
+        try {
+          const all = await sess.cookies.get({});
+          const s = all.filter((c) => c.domain.includes('qq.com'))
+            .map((c) => `${c.name}=${c.value}`).join('; ');
+          if (s) merged = s;
+        } catch (e) { /* 保留原 Cookie */ }
+        if (win && !win.isDestroyed()) { try { win.close(); } catch (e) {} }
+        resolve(merged);
+      };
+      try {
+        win = new BrowserWindow({ show: false, webPreferences: { partition: 'qq-login-sso', sandbox: false } });
+      } catch (e) {
+        resolve(cookieStr);
+        return;
+      }
+      const sess = win.webContents.session;
+      win.on('closed', () => {
+        clearInterval(timer);
+        if (!done) { done = true; resolve(cookieStr); }
+      });
+      (async () => {
+        for (const { name, value } of pairs) {
+          try {
+            await sess.cookies.set({ url: 'https://y.qq.com/', name, value, domain: '.qq.com', path: '/' });
+          } catch (e) {
+            try { await sess.cookies.set({ url: 'https://y.qq.com/', name, value }); } catch (e2) { /* 跳过 */ }
+          }
+        }
+        try { await win.loadURL('https://y.qq.com/n/ryqq/profile'); } catch (e) { /* 页面可能重定向 */ }
+      })();
+      const started = Date.now();
+      timer = setInterval(async () => {
+        try {
+          const ck = await sess.cookies.get({ domain: '.qq.com' });
+          const hasKey = ck.some((c) => ['qm_keyst', 'qqmusic_key', 'musickey'].includes(c.name) && c.value);
+          if (hasKey || Date.now() - started > 9000) await finish(sess);
+        } catch (e) { /* 继续等待 */ }
+      }, 500);
+    });
+  },
+
   /** 轮询二维码登录状态 */
   async pollQrLogin(qrsig) {
     try {
@@ -1489,10 +1838,19 @@ const QQAPI = {
       if (!m) return { code: -1, msg: '解析失败' };
       const code = m[1];
       if (code === '0') {
-        // 登录成功，m[3] 是跳转 URL；手动跟随整条重定向链，
-        // 合并每一跳 Set-Cookie（check_sig 链路会逐步下发 uin/skey/p_skey 等）
-        const cookies = await followRedirectCookies(m[3]);
-        return { code: 0, msg: '登录成功', cookie: cookies };
+        // 渲染进程每 2.5s 轮询一次，补全网页会话较慢，避免并发开多个隐藏窗口
+        if (this._qrCompleting) return { code: 67, msg: '已扫描，请在手机上确认' };
+        this._qrCompleting = true;
+        try {
+          // 登录成功，m[3] 是跳转 URL；手动跟随整条重定向链，
+          // 合并每一跳 Set-Cookie（check_sig 链路会逐步下发 uin/skey/p_skey 等）
+          const cookies = await followRedirectCookies(m[3]);
+          // 扫码通道拿不到站点 SSO 后下发的音乐票据，再走一次网页会话补全
+          const fullCookie = await this.completeWebLogin(cookies);
+          return { code: 0, msg: '登录成功', cookie: fullCookie };
+        } finally {
+          this._qrCompleting = false;
+        }
       }
       return { code: parseInt(code), msg: m[5] };
     } catch (e) {
@@ -1538,6 +1896,7 @@ const QQAPI = {
       const sess = win.webContents.session;
       sess.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
       let done = false;
+      let fallbackTimer = 0;
       const tryCapture = async () => {
         if (done) return;
         try {
@@ -1545,8 +1904,16 @@ const QQAPI = {
           // 登录成功后会有 p_skey / p_lskey / uin 等 cookie
           const pSkey = cookies.find((c) => c.name === 'p_skey');
           const uin = cookies.find((c) => c.name === 'uin' || c.name === 'p_uin');
-          if ((pSkey && pSkey.value) || (uin && uin.value)) {
-            done = true;
+          const musicKey = cookies.find((c) =>
+            ['qm_keyst', 'qqmusic_key', 'musickey'].includes(c.name) && c.value);
+          if (!((pSkey && pSkey.value) || (uin && uin.value))) return;
+          // 收藏写接口需要音乐票据：优先等站点 SSO 下发，最多多等 5 秒再兜底保存
+          if (!musicKey && !fallbackTimer) {
+            fallbackTimer = setTimeout(tryCapture, 5000);
+            return;
+          }
+          done = true;
+          {
             const all = await sess.cookies.get({});
             const cookieStr = all
               .filter((c) => c.domain.includes('qq.com'))
@@ -1578,6 +1945,201 @@ const QQAPI = {
     const a = loadAccounts();
     delete a.qq;
     saveAccounts(a);
+  },
+
+  /** 从 cookie 中提取 QQ uin（纯数字） */
+  _extractUin(cookie) {
+    if (!cookie) return null;
+    // 优先 p_uin，其次 uin；值可能带 'o' 前缀
+    const m = cookie.match(/(?:^|;\s*)(?:p_)?uin=o?(\d+)/);
+    return m ? m[1] : null;
+  },
+
+  /** 计算 g_tk（QQ 音乐接口签名参数） */
+  _calcGtk(skey) {
+    if (!skey) return '';
+    let hash = 5381;
+    for (let i = 0; i < skey.length; i++) {
+      hash += (hash << 5) + skey.charCodeAt(i);
+    }
+    return (hash & 0x7fffffff).toString();
+  },
+
+  /** 同步「我喜欢」收藏列表（需要已登录） */
+  async syncFavorites() {
+    const cookie = getQQCookie();
+    if (!cookie) return { needLogin: true, message: '未登录 QQ 音乐，请先在设置中登录' };
+    try {
+      // 1) 提取 uin 和 g_tk
+      const uin = this._extractUin(cookie);
+      if (!uin) return { ok: false, message: '无法从 Cookie 中提取 QQ 号，登录态可能已过期' };
+      const pSkey = (cookie.match(/(?:^|;\s*)p_skey=([^;]+)/) || [])[1] || '';
+      const skey = (cookie.match(/(?:^|;\s*)skey=([^;]+)/) || [])[1] || '';
+      const gtk = this._calcGtk(pSkey || skey);
+
+      // 2) 获取「我喜欢」歌单歌曲（disstid=201 是固定的系统歌单 ID）
+      //    优先用 musicu.fcg 新接口，失败再回退 fcg 旧接口
+      let songlist = null;
+
+      // 方案 A：musicu.fcg
+      try {
+        const musicuResp = await axios.post('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          comm: { cv: 0, ct: 24, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8', notice: 0, platform: 'yqq.json', needNewCode: 1, uin, g_tk: gtk },
+          req_1: { module: 'music.srfDissInfo.aiDissInfo', method: 'uniform_get_Dissinfo', param: { disstid: 201, enc_host_uin: '', tag: 1, userinfo: 1, song_begin: 0, song_num: 500 } },
+        }, {
+          headers: { 'User-Agent': UA_BROWSER, 'Cookie': cookie, 'Referer': 'https://y.qq.com/' },
+          timeout: 15000,
+        });
+        songlist = musicuResp.data && musicuResp.data.req_1 && musicuResp.data.req_1.data && musicuResp.data.req_1.data.songlist;
+      } catch { /* ignore */ }
+
+      // 方案 B：fcg 旧接口回退
+      if (!songlist || !songlist.length) {
+        const detailResp = await axios.get('https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg', {
+          params: {
+            type: 1, json: 1, utf8: 1, onlysong: 1,
+            disstid: 201, format: 'json', inCharset: 'utf8', outCharset: 'utf-8',
+            notice: 0, platform: 'yqq', loginUin: uin, hostUin: 0, g_tk: gtk, needNewCode: 0,
+          },
+          headers: { 'User-Agent': UA_BROWSER, 'Cookie': cookie, 'Referer': 'https://y.qq.com/' },
+          timeout: 15000,
+        });
+        const cdlist = detailResp.data && detailResp.data.cdlist;
+        songlist = cdlist && cdlist[0] && cdlist[0].songlist;
+      }
+
+      if (!songlist || !songlist.length) {
+        console.log('[QQ] syncFavorites: both endpoints returned empty songlist');
+        return { ok: true, songs: [], debug: `uin=${uin} gtk=${gtk ? 'ok' : 'null'}` };
+      }
+      console.log('[QQ] syncFavorites got', songlist.length, 'songs');
+
+      // 4) 统一为内部格式
+      const songs = songlist.map(s => ({
+        songmid: s.songmid,
+        songid: s.songid || s.songId || undefined,
+        name: s.songname,
+        artist: (s.singer || []).map(si => si.name).join('/'),
+        album: s.albumname,
+        duration: s.interval || null,
+        cover: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.albummid}.jpg` : null,
+      }));
+      return { ok: true, songs };
+    } catch (e) {
+      console.warn('[QQ] 同步收藏失败:', e.message);
+      return { ok: false, message: `同步失败: ${e.message}` };
+    }
+  },
+
+  /**
+   * 收藏 / 取消收藏单曲（写入云端「我喜欢」，dirId=201；需要已登录）
+   * 云端写接口只认数字 songId，因此只有 mid 时先查详情补齐数字 ID 与歌曲类型。
+   */
+  async likeSong(songmid, songid, like) {
+    const cookie = getQQCookie();
+    if (!cookie) return { needLogin: true, message: '未登录 QQ 音乐，请先在设置中登录' };
+    if (!songmid && !songid) return { ok: false, message: '缺少歌曲标识' };
+    try {
+      const { jar, uin } = qqWebCreds(cookie);
+      if (!uin) return { ok: false, message: '无法从 Cookie 中提取 QQ 号，登录态可能已过期' };
+
+      // 网页 CSRF（g_tk 两项），与 QQ 官网 cookie.getACSRFToken 取值顺序一致
+      const csrfComm = {
+        uin,
+        ct: 24,
+        cv: 4747474,
+        g_tk: Number(qqCsrfHash(jar.skey || jar.qqmusic_key || '')),
+        g_tk_new_20200303: Number(qqCsrfHash(
+          jar.qqmusic_key || jar.p_skey || jar.skey || jar.p_lskey || jar.lskey || '')),
+        format: 'json', inCharset: 'utf-8', outCharset: 'utf-8', notice: 0,
+        platform: 'yqq.json', needNewCode: 1,
+      };
+      const readComm = csrfComm;
+
+      // 读通道（musicu）：补齐数字 ID / 回读收藏关系
+      const readCall = async (module, method, param) => {
+        const resp = await axios.post('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          comm: readComm,
+          req_0: { module, method, param },
+        }, {
+          headers: {
+            'User-Agent': UA_BROWSER,
+            'Cookie': cookie,
+            'Referer': 'https://y.qq.com/',
+            'Content-Type': 'application/json;charset=UTF-8',
+          },
+          timeout: 15000,
+        });
+        return (resp.data && resp.data.req_0) || {};
+      };
+
+      // 1) 收藏接口只认数字 songId，只有 mid 时先查详情
+      let songId = Number(songid) || 0;
+      let songType = 0;
+      if (!songId) {
+        const box = await readCall('music.pf_song_detail_svr', 'get_song_detail_yqq',
+          { song_mid: songmid, song_type: 0 });
+        const track = box.data && box.data.track_info;
+        if (track && track.id) {
+          songId = Number(track.id);
+          songType = Number(track.type) || 0;
+        }
+        if (!songId) return { ok: false, message: '无法获取歌曲数字 ID，收藏失败' };
+      }
+
+      // 2) 先读当前关系：已是目标状态就不用写
+      const readLiked = async () => {
+        const box = await readCall('music.musicasset.SongFavRead', 'IsSongFanByMid', { v_songMid: [songmid] });
+        const fan = (box.data && box.data.m_fan) || {};
+        return typeof fan[songmid] === 'boolean' ? fan[songmid] : null;
+      };
+      if (await readLiked() === !!like) return { ok: true, already: true };
+
+      // 3) 网页签名通道（musics.fcg + 两项 CSRF）写入「我喜欢」
+      const webComm = csrfComm;
+      const method = like ? 'AddSonglist' : 'DelSonglist';
+      const body = JSON.stringify({
+        comm: webComm,
+        req_0: {
+          module: 'music.musicasset.PlaylistDetailWrite',
+          method,
+          param: { dirId: 201, v_songInfo: [{ songId, songType }] },
+        },
+      });
+      const writeResp = await axios.post(
+        `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${qqSignRequest(body)}`,
+        body,
+        {
+          headers: {
+            'User-Agent': UA_BROWSER,
+            'Cookie': cookie,
+            'Origin': 'https://y.qq.com',
+            'Referer': 'https://y.qq.com/',
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          },
+          timeout: 15000,
+        }
+      );
+      const box = (writeResp.data && writeResp.data.req_0) || {};
+      const globalCode = writeResp.data && writeResp.data.code;
+      console.log('[QQ] likeSong', method, 'songId=', songId, 'globalCode=', globalCode,
+        'moduleCode=', box.code);
+      if (globalCode !== 0 || box.code !== 0) {
+        return { ok: false, message: `QQ 音乐返回 code=${globalCode}/${box.code}` };
+      }
+
+      // 4) 回读确认（写入自报成功不算数），留一次短延迟重试
+      let after = await readLiked();
+      if (after !== !!like) {
+        await new Promise((r) => setTimeout(r, 400));
+        after = await readLiked();
+      }
+      if (after === !!like) return { ok: true };
+      return { ok: false, message: '云端未确认收藏变更，请稍后重试' };
+    } catch (e) {
+      console.warn('[QQ] 收藏同步失败:', e.message);
+      return { ok: false, message: e.message };
+    }
   },
 
   status() {
@@ -1685,6 +2247,168 @@ const QQAPI = {
 };
 
 // ============================================================
+// 酷狗音乐 API（搜索 / 播放地址 / 官方网页登录）
+// ============================================================
+const KugouAPI = {
+  _decode(value) {
+    const raw = String(value || '').replace(/%u([0-9a-f]{4})/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16)));
+    try { return decodeURIComponent(raw); } catch { return raw; }
+  },
+
+  _clean(value) {
+    return this._decode(value).replace(/<[^>]*>/g, '');
+  },
+
+  /** 搜索歌曲；搜索无需登录，不向 HTTP CDN 发送账号 Cookie */
+  async search(keyword, limit = 30) {
+    keyword = String(keyword || '').trim();
+    if (!keyword) return [];
+    try {
+      const resp = await axios.get('http://mobilecdn.kugou.com/api/v3/search/song', {
+        params: { format: 'json', keyword, page: 1, pagesize: limit, showtype: 1 },
+        headers: { 'User-Agent': UA_BROWSER, 'Referer': 'https://www.kugou.com/' },
+        timeout: 10000,
+      });
+      const list = resp.data && resp.data.data && resp.data.data.info;
+      if (!Array.isArray(list)) return [];
+      return list.filter((s) => s && s.hash).slice(0, limit).map((s) => {
+        const cover = (s.trans_param && s.trans_param.union_cover) || s.imgurl || '';
+        // privilege=8 为会员歌曲（VIP 可听），privilege=10 为数字专辑/付费单曲（需单独购买）
+        const privilege = Number(s.privilege ?? 0);
+        const payType = Number(s.pay_type || 0);
+        const paid = privilege === 10;
+        return {
+          id: s.album_audio_id || s.audio_id || s.hash,
+          hash: s.hash,
+          albumId: s.album_id || '',
+          albumAudioId: s.album_audio_id || null,
+          name: this._clean(s.songname_original || s.songname),
+          artist: this._clean(s.singername),
+          album: this._clean(s.album_name),
+          duration: s.duration || null,
+          cover: cover ? this._decode(cover).replace('{size}', '300').replace(/^http:/, 'https:') : null,
+          vip: !paid && (privilege > 0 || payType > 0),
+          paid,
+          privilege,
+        };
+      });
+    } catch (e) {
+      console.warn('[Kugou] 搜索失败:', e.message);
+      return [];
+    }
+  },
+
+  /** 获取播放地址；VIP 歌曲使用已保存的官方登录态请求 */
+  async getSongUrl(hash, albumId) {
+    hash = String(hash || '').trim();
+    if (!/^[a-f0-9]{32}$/i.test(hash)) return null;
+    try {
+      const resp = await axios.get('https://m.kugou.com/app/i/getSongInfo.php', {
+        params: { cmd: 'playInfo', hash, album_id: String(albumId || '') },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://m.kugou.com/',
+          'Cookie': getKugouCookie(),
+        },
+        timeout: 12000,
+      });
+      const d = resp.data || {};
+      const backup = Array.isArray(d.backup_url) ? d.backup_url : [];
+      const url = d.url || backup.find(Boolean) || '';
+      if (!url) return { url: null, message: d.error || '歌曲暂不可播放，可能需要 VIP 或登录' };
+      return { url: String(url).replace(/^http:/, 'https:'), br: d.bitRate || null, duration: d.timeLength || null };
+    } catch (e) {
+      console.warn('[Kugou] 获取播放地址失败:', e.message);
+      return null;
+    }
+  },
+
+  /** 打开酷狗官方页面，登录成功后捕获 KuGoo Cookie（含昵称和酷狗 ID） */
+  openLoginWindow() {
+    return new Promise((resolve) => {
+      const win = new BrowserWindow({
+        width: 1280,
+        height: 920,
+        title: '酷狗音乐登录',
+        parent: mainWindow,
+        modal: false,
+        resizable: true,
+        minimizable: false,
+        maximizable: true,
+        webPreferences: {
+          partition: 'kugou-login',
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      win.setMenuBarVisibility(false);
+      win.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https:\/\/([^.]+\.)*kugou\.com\//i.test(url)) return { action: 'allow' };
+        shell.openExternal(url).catch(() => {});
+        return { action: 'deny' };
+      });
+      win.loadURL('https://www.kugou.com/');
+
+      const sess = win.webContents.session;
+      let done = false;
+      let timer = null;
+      const tryCapture = async () => {
+        if (done) return;
+        try {
+          const all = await sess.cookies.get({});
+          const cookies = all.filter((c) => c.domain === 'kugou.com' || c.domain.endsWith('.kugou.com'));
+          const ticket = cookies.find((c) => c.name === 'KuGoo');
+          if (!ticket) return;
+          const decoded = KugouAPI._decode(ticket.value.replace(/^"|"$/g, ''));
+          const fields = new URLSearchParams(decoded);
+          const userId = fields.get('KugooID') || fields.get('KugouID') || '';
+          if (!userId || userId === '0') return;
+          done = true;
+          const a = loadAccounts();
+          a.kugou = {
+            cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; '),
+            userId,
+            nickname: KugouAPI._decode(fields.get('NickName')) || `酷狗用户 ${userId}`,
+            loginAt: Date.now(),
+          };
+          saveAccounts();
+          if (timer) clearInterval(timer);
+          sess.cookies.removeListener('changed', tryCapture);
+          try { win.close(); } catch (e) {}
+          resolve(true);
+        } catch (e) {
+          console.warn('[Kugou] 捕获 Cookie 失败:', e.message);
+        }
+      };
+      sess.cookies.on('changed', tryCapture);
+      win.webContents.on('did-navigate', tryCapture);
+      timer = setInterval(tryCapture, 1500);
+      win.on('closed', () => {
+        if (timer) clearInterval(timer);
+        sess.cookies.removeListener('changed', tryCapture);
+        if (!done) resolve(false);
+      });
+    });
+  },
+
+  async logout() {
+    const a = loadAccounts();
+    delete a.kugou;
+    saveAccounts();
+    try { await session.fromPartition('kugou-login').clearStorageData(); } catch (e) {}
+  },
+
+  status() {
+    const a = loadAccounts();
+    if (a.kugou && a.kugou.cookie) {
+      return { loggedIn: true, nickname: a.kugou.nickname || '酷狗用户', userId: a.kugou.userId || '' };
+    }
+    return { loggedIn: false };
+  },
+};
+
+// ============================================================
 // B站 API（搜索 MV / 获取播放地址 / 二维码登录）
 // ============================================================
 const BilibiliAPI = {
@@ -1705,10 +2429,11 @@ const BilibiliAPI = {
       const list = resp.data && resp.data.data && resp.data.data.result;
       if (!list || !list.length) return [];
       return list.slice(0, limit).map((v) => ({
+        aid: v.aid || v.id,
         bvid: v.bvid,
         title: (v.title || '').replace(/<[^>]+>/g, ''),
         author: v.author,
-        cover: v.pic ? (v.pic.startsWith('//') ? 'https:' + v.pic : v.pic) : null,
+        cover: this._fixCover(v.pic),
         duration: v.duration,
         play: v.play,
       }));
@@ -1716,6 +2441,201 @@ const BilibiliAPI = {
       console.warn('[Bilibili] 搜索失败:', err.message);
       return [];
     }
+  },
+
+  /** 秒数 → m:ss（热门接口 duration 为整数秒，搜索接口为 "mm:ss" 字符串，统一成字符串） */
+  _fmtDuration(sec) {
+    sec = Number(sec);
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  },
+
+  /** 封面 URL 统一为 https（接口可能返回 http:// 或 // 开头，http 会被页面 CSP 拦截导致封面空白） */
+  _fixCover(u) {
+    if (!u) return null;
+    if (u.startsWith('//')) return 'https:' + u;
+    if (u.startsWith('http://')) return 'https://' + u.slice(7);
+    return u;
+  },
+
+  /** 热门推荐单页请求（popular 榜单分多页，匿名可访问，带封面/UP主/播放量） */
+  async _popularPage(ps, pn) {
+    const cookie = getBilibiliCookie();
+    const resp = await axios.get('https://api.bilibili.com/x/web-interface/popular', {
+      params: { ps, pn },
+      headers: {
+        'User-Agent': UA_BROWSER,
+        'Referer': 'https://www.bilibili.com/',
+        'Cookie': cookie || '',
+      },
+      timeout: 10000,
+    });
+    const list = resp.data && resp.data.data && resp.data.data.list;
+    if (!list || !list.length) return [];
+    return list.map((v) => ({
+      aid: v.aid || v.id,
+      bvid: v.bvid,
+      title: (v.title || '').replace(/<[^>]+>/g, ''),
+      author: (v.owner && v.owner.name) || '',
+      cover: this._fixCover(v.pic),
+      duration: this._fmtDuration(v.duration),
+      play: (v.stat && v.stat.view) || 0,
+    }));
+  },
+
+  /** 上一轮抽中的榜单页号，避免连续刷新拿到同一批页 */
+  _popularLastPages: [],
+
+  /** 从 1..maxPage 中随机抽 count 个互不相同的页号，并尽量避开上一轮 */
+  _pickPopularPages(count, maxPage) {
+    let pages = [];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const pool = [];
+      for (let i = 1; i <= maxPage; i++) pool.push(i);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+      }
+      pages = pool.slice(0, count);
+      if (!this._popularLastPages.length ||
+          pages.some((p) => !this._popularLastPages.includes(p))) break;
+    }
+    this._popularLastPages = pages.slice();
+    return pages;
+  },
+
+  /**
+   * 每日热门视频推荐：每次随机抽取榜单中不同的页并洗牌，
+   * opts.exclude 传入当前已展示的 bvid，可保证刷新后基本不与当前重复；
+   * opts.count 控制返回条数（默认 30）。
+   */
+  async popular(opts = {}) {
+    const exclude = new Set(Array.isArray(opts.exclude) ? opts.exclude.filter(Boolean) : []);
+    const want = Math.max(1, Math.min(40, Number(opts.count) || 30));
+    try {
+      const maxPage = 5;
+      // 刷新（带排除）时拉取全部页，保证可用池最大、批次条数稳定；
+      // 首次加载随机抽 2 页即可，由洗牌带来随机感
+      const pages = exclude.size > 0
+        ? Array.from({ length: maxPage }, (_, i) => i + 1)
+        : this._pickPopularPages(2, maxPage);
+      const results = await Promise.all(
+        pages.map((pn) => this._popularPage(20, pn).catch((err) => {
+          console.warn('[Bilibili] 热门推荐第' + pn + '页失败:', err.message);
+          return [];
+        }))
+      );
+      const seen = new Set();
+      const items = [];
+      results.forEach((list) => {
+        (list || []).forEach((v) => {
+          if (!v || !v.bvid || seen.has(v.bvid) || exclude.has(v.bvid)) return;
+          seen.add(v.bvid);
+          items.push(v);
+        });
+      });
+      // 排除后数量不足：补拉未抽中的剩余页（同样排除已展示）
+      if (items.length < want) {
+        const restPages = [];
+        for (let pn = 1; pn <= maxPage; pn++) if (!pages.includes(pn)) restPages.push(pn);
+        const extra = await Promise.all(
+          restPages.map((pn) => this._popularPage(20, pn).catch(() => []))
+        );
+        extra.forEach((list) => {
+          (list || []).forEach((v) => {
+            if (!v || !v.bvid || seen.has(v.bvid) || exclude.has(v.bvid)) return;
+            seen.add(v.bvid);
+            items.push(v);
+          });
+        });
+      }
+      // 榜单内容已被全部排除（连续多轮刷新）：放宽排除，从随机页补足，保证总有内容
+      if (items.length < 8) {
+        const fbPn = pages[0] || 1;
+        const fallback = await this._popularPage(30, fbPn).catch(() => []);
+        (fallback || []).forEach((v) => {
+          if (v && v.bvid && !seen.has(v.bvid)) { seen.add(v.bvid); items.push(v); }
+        });
+      }
+      // Fisher-Yates 洗牌，打乱榜单原有顺序
+      for (let i = items.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = items[i]; items[i] = items[j]; items[j] = tmp;
+      }
+      return items.slice(0, want);
+    } catch (err) {
+      console.warn('[Bilibili] 热门推荐失败:', err.message);
+      return [];
+    }
+  },
+
+  /** 拉取弹幕（cid 直接取 comment.bilibili.com XML，主进程解析后返回轻量数组） */
+  async danmaku(cid) {
+    if (!cid) return [];
+    try {
+      const resp = await axios.get(`https://comment.bilibili.com/${cid}.xml`, {
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://www.bilibili.com/',
+        },
+        timeout: 12000,
+        responseType: 'text',
+      });
+      const xml = typeof resp.data === 'string' ? resp.data : '';
+      const decode = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+      const items = [];
+      const re = /<d p="([^"]+)">([\s\S]*?)<\/d>/g;
+      let m;
+      while ((m = re.exec(xml)) && items.length < 3000) {
+        const p = m[1].split(',');
+        if (p.length < 4) continue;
+        const t = parseFloat(p[0]);
+        if (!Number.isFinite(t)) continue;
+        items.push({
+          time: t,
+          mode: parseInt(p[1], 10) || 1,   // 1滚动 4底部 5顶部
+          size: parseInt(p[2], 10) || 25,
+          color: '#' + (parseInt(p[3], 10) >>> 0).toString(16).padStart(6, '0'),
+          text: decode(m[2]).trim(),
+        });
+      }
+      items.sort((a, b) => a.time - b.time);
+      return items;
+    } catch (err) {
+      console.warn('[Bilibili] 弹幕拉取失败:', err.message);
+      return [];
+    }
+  },
+
+  /** 拉取热门评论（view 取 aid → x/v2/reply 按热度排序） */
+  async comments(bvid, limit = 20) {
+    const cookie = getBilibiliCookie();
+    const headers = {
+      'User-Agent': UA_BROWSER,
+      'Referer': `https://www.bilibili.com/video/${bvid}`,
+      'Cookie': cookie || '',
+    };
+    const viewResp = await axios.get('https://api.bilibili.com/x/web-interface/view', {
+      params: { bvid }, headers, timeout: 10000,
+    });
+    const aid = viewResp.data && viewResp.data.data && viewResp.data.data.aid;
+    if (!aid) throw new Error('无法获取视频信息');
+    const r = await axios.get('https://api.bilibili.com/x/v2/reply', {
+      params: { type: 1, oid: aid, sort: 2, ps: limit, pn: 1 },
+      headers, timeout: 10000,
+    });
+    const d = r.data;
+    if (!d || d.code !== 0) throw new Error((d && d.message) || '评论加载失败');
+    const replies = (d.data && d.data.replies) || [];
+    return replies.slice(0, limit).map((c) => ({
+      author: (c.member && c.member.uname) || '匿名',
+      avatar: this._fixCover(c.member && c.member.avatar),
+      message: (c.content && c.content.message) || '',
+      like: c.like || 0,
+      time: c.ctime ? new Date(c.ctime * 1000).toLocaleDateString('zh-CN') : '',
+    }));
   },
 
   /** 通过 bvid 获取视频直链（优先 1080P，progressive 不可用时走 DASH） */
@@ -1731,8 +2651,11 @@ const BilibiliAPI = {
         },
         timeout: 10000,
       });
-      const cid = viewResp.data && viewResp.data.data && viewResp.data.data.cid;
+      const viewData = viewResp.data && viewResp.data.data;
+      const cid = viewData && viewData.cid;
       if (!cid) return null;
+      // 视频数据：播放量 view / 点赞 like / 投币 coin（前端视频模式底部展示）
+      const stat = viewData.stat || null;
 
       const fetchPlayurl = async (fnval) => {
         const r = await axios.get('https://api.bilibili.com/x/player/playurl', {
@@ -1750,7 +2673,7 @@ const BilibiliAPI = {
       // 1. 先试 progressive (fnval=0)，若已达 1080P 直接用
       const prog = await fetchPlayurl(0);
       if (prog && prog.durl && prog.durl[0] && prog.durl[0].url && prog.quality >= qn) {
-        return { url: prog.durl[0].url, cid, quality: prog.quality };
+        return { url: prog.durl[0].url, cid, quality: prog.quality, stat };
       }
 
       // 2. progressive 不够清晰，试 DASH (fnval=16) 拿 1080P
@@ -1768,13 +2691,14 @@ const BilibiliAPI = {
             cid,
             quality: v.id || dashData.quality,
             dash: true,
+            stat,
           };
         }
       }
 
       // 3. 降级：用 progressive 的最高可用画质
       if (prog && prog.durl && prog.durl[0] && prog.durl[0].url) {
-        return { url: prog.durl[0].url, cid, quality: prog.quality };
+        return { url: prog.durl[0].url, cid, quality: prog.quality, stat };
       }
       // 4. 再降级到 720P
       if (qn !== 64) {
@@ -1917,6 +2841,292 @@ const BilibiliAPI = {
     }
     return { loggedIn: false };
   },
+
+  /**
+   * 获取当前登录用户信息（导航接口）
+   * 返回: { isLogin, face, uname, mid, level_info, money, ... }
+   */
+  async myInfo() {
+    const cookie = getBilibiliCookie();
+    if (!cookie) return { isLogin: false };
+    try {
+      const resp = await axios.get('https://api.bilibili.com/x/web-interface/nav', {
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://www.bilibili.com/',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const d = resp.data && resp.data.data;
+      if (!d || !d.isLogin) return { isLogin: false };
+      return {
+        isLogin: true,
+        face: this._fixCover(d.face),
+        uname: d.uname || '',
+        mid: d.mid || 0,
+        level: d.level_info ? d.level_info.current_level : 0,
+        currentExp: d.level_info ? d.level_info.current_exp : 0,
+        nextExp: d.level_info ? d.level_info.next_exp : 0,
+        money: d.money || 0,
+      };
+    } catch (err) {
+      console.warn('[Bilibili] 获取用户信息失败:', err.message);
+      return { isLogin: false };
+    }
+  },
+
+  /**
+   * 获取用户收藏夹列表
+   * 返回: [{ id, title, media_count }]
+   */
+  async favorites() {
+    const cookie = getBilibiliCookie();
+    if (!cookie) return [];
+    try {
+      // 先获取 mid
+      const info = await this.myInfo();
+      if (!info.isLogin || !info.mid) return [];
+      const resp = await axios.get('https://api.bilibili.com/x/v3/fav/folder/created/list-all', {
+        params: { up_mid: info.mid },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://www.bilibili.com/',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const list = resp.data && resp.data.data && resp.data.data.list;
+      if (!list || !list.length) return [];
+      return list.map((f) => ({
+        id: f.id,
+        title: f.title || '',
+        count: f.media_count || 0,
+      }));
+    } catch (err) {
+      console.warn('[Bilibili] 获取收藏夹失败:', err.message);
+      return [];
+    }
+  },
+
+  /**
+   * 获取创作中心数据（UP主统计）
+   * 优先走创作中心接口（含播放量/点赞/投币），失败则回退 space/upstat（无投币）
+   * 返回: { viewCount, likeCount, coinCount, fanCount }
+   */
+  async creativeStats() {
+    const cookie = getBilibiliCookie();
+    if (!cookie) return null;
+    try {
+      const info = await this.myInfo();
+      if (!info.isLogin || !info.mid) return null;
+      // 创作中心总览：total_click 播放 / total_like 点赞 / total_coin 投币
+      try {
+        const resp = await axios.get('https://member.bilibili.com/x/web/index/stat', {
+          headers: {
+            'User-Agent': UA_BROWSER,
+            'Referer': 'https://member.bilibili.com/platform/home',
+            'Cookie': cookie,
+          },
+          timeout: 10000,
+        });
+        const d = resp.data && resp.data.data;
+        if (resp.data && resp.data.code === 0 && d) {
+          return {
+            viewCount: d.total_click || 0,
+            likeCount: d.total_like || 0,
+            coinCount: d.total_coin || 0,
+            fanCount: d.total_fans || 0,
+            today: {
+              view: d.incr_click || 0,
+              like: d.inc_like || 0,
+              coin: d.inc_coin || 0,
+              fan: d.incr_fans || 0,
+            },
+          };
+        }
+      } catch (e) {
+        console.warn('[Bilibili] 创作中心统计接口失败，尝试回退:', e.message);
+      }
+      // 回退：space/upstat（只有播放量和获赞，无投币）
+      const resp = await axios.get('https://api.bilibili.com/x/space/upstat', {
+        params: { mid: info.mid, jsonp: 'jsonp' },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://www.bilibili.com/',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const d = resp.data && resp.data.data;
+      if (!d) return null;
+      return {
+        viewCount: d.archive ? (d.archive.view || 0) : 0,
+        likeCount: d.likes || 0,
+        coinCount: null,
+        fanCount: null,
+        today: null,
+      };
+    } catch (err) {
+      console.warn('[Bilibili] 获取创作数据失败:', err.message);
+      return null;
+    }
+  },
+
+  /**
+   * 创作中心 - 作品管理列表（已发布作品 + 逐条核心数据）
+   * 返回: { items: [{aid,bvid,title,cover,duration,state,ptime,
+   *                  stat:{view,danmaku,reply,favorite,coin,share,like}}], page:{pn,ps,count} }
+   */
+  async creativeWorks(pn = 1, ps = 10) {
+    const cookie = getBilibiliCookie();
+    if (!cookie) return null;
+    try {
+      const resp = await axios.get('https://member.bilibili.com/x/web/archives', {
+        params: { status: 'is_pubing,pubed,not_pubed', pn, ps },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://member.bilibili.com/platform/upload-manager/article',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const d = resp.data && resp.data.data;
+      if (!resp.data || resp.data.code !== 0 || !d) return null;
+      const items = (d.arc_audits || []).map((a) => {
+        const A = a.Archive || {};
+        const s = a.stat || {};
+        return {
+          aid: A.aid,
+          bvid: A.bvid,
+          title: A.title,
+          cover: A.cover ? A.cover.replace(/^http:\/\//, 'https://') : '',
+          duration: A.duration || 0,
+          state: A.state_desc || '',
+          ptime: A.ptime || 0,
+          stat: {
+            view: s.view || 0, danmaku: s.danmaku || 0, reply: s.reply || 0,
+            favorite: s.favorite || 0, coin: s.coin || 0, share: s.share || 0, like: s.like || 0,
+          },
+        };
+      });
+      return { items, page: d.page || { pn, ps, count: items.length } };
+    } catch (err) {
+      console.warn('[Bilibili] 获取作品列表失败:', err.message);
+      return null;
+    }
+  },
+
+  /**
+   * 硬币流水（收入/支出明细）
+   * 返回: { list: [{time, delta, reason}], count }
+   */
+  async coinLog(pn = 1, ps = 20) {
+    const cookie = getBilibiliCookie();
+    if (!cookie) return null;
+    try {
+      const resp = await axios.get('https://api.bilibili.com/x/member/web/coin/log', {
+        params: { pn, ps },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://account.bilibili.com/account/coin',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const d = resp.data && resp.data.data;
+      if (!resp.data || resp.data.code !== 0 || !d) return null;
+      return { list: d.list || [], count: d.count || 0 };
+    } catch (err) {
+      console.warn('[Bilibili] 获取硬币流水失败:', err.message);
+      return null;
+    }
+  },
+
+  /** 从 cookie 提取 csrf（bili_jct），用于收藏变更 */
+  biliCsrf() {
+    const m = getBilibiliCookie().match(/bili_jct=([^;]+)/);
+    return m ? m[1] : '';
+  },
+
+  /**
+   * 收藏夹内容（分页 + 排序）
+   * @param order mtime 最新收藏 | view 最多播放 | pubtime 最新发布
+   * 返回: { items: [{aid,bvid,title,cover,duration,upName,play,danmaku,favTime}], total, hasMore }
+   */
+  async favList(folderId, pn = 1, ps = 12, order = 'mtime') {
+    const cookie = getBilibiliCookie();
+    if (!cookie || !folderId) return null;
+    try {
+      const resp = await axios.get('https://api.bilibili.com/x/v3/fav/resource/list', {
+        params: { media_id: folderId, pn, ps, keyword: '', order, type: 0, tid: 0, platform: 'web' },
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Referer': 'https://www.bilibili.com/',
+          'Cookie': cookie,
+        },
+        timeout: 10000,
+      });
+      const d = resp.data && resp.data.data;
+      if (!resp.data || resp.data.code !== 0 || !d) return null;
+      const items = (d.medias || []).map((m) => ({
+        aid: m.id,
+        bvid: m.bvid,
+        title: m.title,
+        cover: m.cover ? m.cover.replace(/^http:\/\//, 'https://') : '',
+        duration: m.duration || 0,
+        upName: m.upper ? m.upper.name : '',
+        play: m.cnt_info ? m.cnt_info.play || 0 : 0,
+        danmaku: m.cnt_info ? m.cnt_info.danmaku || 0 : 0,
+        favTime: m.fav_time || 0,
+        pubtime: m.pubtime || 0,
+      }));
+      return {
+        items,
+        total: d.info ? d.info.media_count : 0,
+        hasMore: !!d.has_more,
+      };
+    } catch (err) {
+      console.warn('[Bilibili] 获取收藏内容失败:', err.message);
+      return null;
+    }
+  },
+
+  /** 添加视频到指定收藏夹 */
+  async favAdd(aid, folderId) {
+    return this._favDeal(aid, folderId, 'add_media_ids');
+  },
+
+  /** 从指定收藏夹移除视频 */
+  async favRemove(aid, folderId) {
+    return this._favDeal(aid, folderId, 'del_media_ids');
+  },
+
+  async _favDeal(aid, folderId, field) {
+    const cookie = getBilibiliCookie();
+    const csrf = this.biliCsrf();
+    if (!cookie || !csrf || !aid || !folderId) return false;
+    try {
+      const body = new URLSearchParams({
+        rid: String(aid), type: '2', [field]: String(folderId),
+        csrf, platform: 'web',
+      }).toString();
+      const resp = await axios.post('https://api.bilibili.com/x/v3/fav/resource/deal', body, {
+        headers: {
+          'User-Agent': UA_BROWSER,
+          'Cookie': cookie,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Referer': 'https://www.bilibili.com/',
+          'Origin': 'https://www.bilibili.com',
+        },
+        timeout: 10000,
+      });
+      return !!(resp.data && resp.data.code === 0);
+    } catch (err) {
+      console.warn('[Bilibili] 收藏变更失败:', err.message);
+      return false;
+    }
+  },
 };
 
 // ============================================================
@@ -1924,7 +3134,7 @@ const BilibiliAPI = {
 // 缓存 key = 文件路径；有效性 = 文件存在 + mtime + size 未变 + 目录 LRC 指纹未变
 // 缓存目录位于 app.getPath('userData')/meta-cache/，按路径 hash 分 16 个分片文件
 // ============================================================
-const META_CACHE_VERSION = 3;
+const META_CACHE_VERSION = 4;
 const META_SHARD_COUNT = 16;
 
 /** 计算文件路径对应的分片 ID（charCode 求和 mod 16） */
@@ -2190,7 +3400,7 @@ function createWindow() {
     height: 760,
     minWidth: 900,
     minHeight: 600,
-    title: 'MSP Music',
+    title: 'MSP Music-Beta',
     frame: false,
     backgroundColor: '#ffffff',
     show: false,
@@ -2312,12 +3522,12 @@ function createTray() {
     iconImg = nativeImage.createEmpty();
   }
   tray = new Tray(iconImg);
-  tray.setToolTip('MSP Music');
+  tray.setToolTip('MSP Music-Beta');
   const contextMenu = Menu.buildFromTemplate([
     { label: '显示主界面', click: () => showMainWindow() },
     { type: 'separator' },
     {
-      label: '退出 MSP Music',
+      label: '退出 MSP Music-Beta',
       click: () => { isQuiting = true; app.quit(); },
     },
   ]);
@@ -2436,9 +3646,9 @@ ipcMain.handle('save-config-file', async (_event, jsonStr) => {
   const pad = (n) => String(n).padStart(2, '0');
   const defaultName = `MSPMusic配置-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}.msp`;
   const res = await dialog.showSaveDialog(mainWindow, {
-    title: '导出 MSP Music 配置',
+    title: '导出 MSP Music-Beta 配置',
     defaultPath: defaultName,
-    filters: [{ name: 'MSP Music 配置', extensions: ['msp'] }],
+    filters: [{ name: 'MSP Music-Beta 配置', extensions: ['msp'] }],
   });
   if (res.canceled || !res.filePath) return { canceled: true };
   fs.writeFileSync(res.filePath, jsonStr, 'utf8');
@@ -2448,9 +3658,9 @@ ipcMain.handle('save-config-file', async (_event, jsonStr) => {
 // 导入配置：弹打开对话框读取 .msp/.json 文件
 ipcMain.handle('open-config-file', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: '导入 MSP Music 配置',
+    title: '导入 MSP Music-Beta 配置',
     properties: ['openFile'],
-    filters: [{ name: 'MSP Music 配置', extensions: ['msp', 'json'] }],
+    filters: [{ name: 'MSP Music-Beta 配置', extensions: ['msp', 'json'] }],
   });
   if (res.canceled || !res.filePaths || !res.filePaths[0]) return { canceled: true };
   try {
@@ -2701,6 +3911,18 @@ ipcMain.handle('engine:dsp', async (_e, cfg) => {
   try { const af = await mpvEngine.setDsp(cfg); return { ok: true, af }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
+ipcMain.handle('engine:replaygain', async (_e, cfg) => {
+  try { const r = await mpvEngine.setReplayGain(cfg || {}); return { ok: true, ...r }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('engine:buffer', async (_e, profile) => {
+  try { const r = await mpvEngine.setBufferProfile(profile); return { ok: true, ...r }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('engine:lowpower', async (_e, on) => {
+  try { const r = await mpvEngine.setLowPower(!!on); return { ok: true, ...r }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
 
 /** 选择 FIR 卷积脉冲响应文件（wav/irs） */
 ipcMain.handle('pick-ir-file', async () => {
@@ -2711,6 +3933,23 @@ ipcMain.handle('pick-ir-file', async () => {
   });
   if (res.canceled || !res.filePaths || res.filePaths.length === 0) return null;
   return res.filePaths[0];
+});
+
+/** 选择 Equalizer APO 配置文件并读取内容 */
+ipcMain.handle('pick-apo-file', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '选择 APO 配置文件',
+    filters: [{ name: 'Equalizer APO 配置', extensions: ['txt', 'apo'] }, { name: '所有文件', extensions: ['*'] }],
+    properties: ['openFile'],
+  });
+  if (res.canceled || !res.filePaths || res.filePaths.length === 0) return null;
+  const p = res.filePaths[0];
+  try {
+    const content = fs.readFileSync(p, 'utf8');
+    return { path: p, content };
+  } catch (err) {
+    return { path: p, content: '', error: err.message };
+  }
 });
 
 // ============================================================
@@ -2897,6 +4136,9 @@ ipcMain.handle('netease-logout', () => {
   return true;
 });
 ipcMain.handle('netease-status', () => NeteaseAPI.status());
+ipcMain.handle('netease-sync-favorites', async () => NeteaseAPI.syncFavorites());
+ipcMain.handle('netease-like', async (_e, id, like) => NeteaseAPI.likeSong(id, like));
+ipcMain.handle('netease-recommend', async () => NeteaseAPI.recommendSongs());
 ipcMain.handle('netease-web-login', async () => {
   return await NeteaseAPI.openLoginWindow();
 });
@@ -2906,6 +4148,15 @@ ipcMain.handle('netease-web-login', async () => {
 // ============================================================
 ipcMain.handle('bilibili-search', async (_e, keyword) => {
   return await BilibiliAPI.search(keyword, 15);
+});
+ipcMain.handle('bilibili-popular', async (_e, opts) => {
+  return await BilibiliAPI.popular(opts || {});
+});
+ipcMain.handle('bilibili-danmaku', async (_e, cid) => {
+  return await BilibiliAPI.danmaku(cid);
+});
+ipcMain.handle('bilibili-comments', async (_e, bvid) => {
+  return await BilibiliAPI.comments(bvid, 20);
 });
 ipcMain.handle('bilibili-video-url', async (_e, bvid) => {
   return await BilibiliAPI.getVideoUrl(bvid, 64);
@@ -2924,6 +4175,35 @@ ipcMain.handle('bilibili-status', () => BilibiliAPI.status());
 ipcMain.handle('bilibili-sms-login', async () => {
   return await BilibiliAPI.openSmsLoginWindow();
 });
+ipcMain.handle('bilibili-my-info', async () => {
+  return await BilibiliAPI.myInfo();
+});
+ipcMain.handle('bilibili-favorites', async () => {
+  return await BilibiliAPI.favorites();
+});
+ipcMain.handle('bilibili-creative-stats', async () => {
+  return await BilibiliAPI.creativeStats();
+});
+ipcMain.handle('bilibili-creative-works', async (_e, pn, ps) => {
+  return await BilibiliAPI.creativeWorks(pn, ps);
+});
+ipcMain.handle('bilibili-coin-log', async (_e, pn, ps) => {
+  return await BilibiliAPI.coinLog(pn, ps);
+});
+ipcMain.handle('bilibili-fav-list', async (_e, folderId, pn, ps, order) => {
+  return await BilibiliAPI.favList(folderId, pn, ps, order);
+});
+ipcMain.handle('bilibili-fav-add', async (_e, aid, folderId) => {
+  return await BilibiliAPI.favAdd(aid, folderId);
+});
+ipcMain.handle('bilibili-fav-remove', async (_e, aid, folderId) => {
+  return await BilibiliAPI.favRemove(aid, folderId);
+});
+
+// 通用：打开外部链接
+ipcMain.handle('open-external', async (_e, url) => {
+  try { await shell.openExternal(url); return true; } catch (e) { return false; }
+});
 
 // ── QQ音乐 IPC ──
 ipcMain.handle('qq-search', async (_e, keyword) => QQAPI.search(keyword));
@@ -2934,7 +4214,150 @@ ipcMain.handle('qq-poll-qrcode', async (_e, qrsig) => QQAPI.pollQrLogin(qrsig));
 ipcMain.handle('qq-login-save', (_e, cookie) => { QQAPI.saveLogin(cookie); return true; });
 ipcMain.handle('qq-logout', () => { QQAPI.logout(); return true; });
 ipcMain.handle('qq-status', () => QQAPI.status());
+ipcMain.handle('qq-sync-favorites', async () => QQAPI.syncFavorites());
+ipcMain.handle('qq-like', async (_e, songmid, songid, like) => QQAPI.likeSong(songmid, songid, like));
 ipcMain.handle('qq-sms-login', async () => QQAPI.openSmsLoginWindow());
+
+// ── 酷狗音乐 IPC ──
+ipcMain.handle('kugou-search', async (_e, keyword) => KugouAPI.search(keyword));
+ipcMain.handle('kugou-song-url', async (_e, hash, albumId) => KugouAPI.getSongUrl(hash, albumId));
+ipcMain.handle('kugou-login', async () => KugouAPI.openLoginWindow());
+ipcMain.handle('kugou-logout', async () => { await KugouAPI.logout(); return true; });
+ipcMain.handle('kugou-status', () => KugouAPI.status());
+
+// Official sources use credentials supplied by the user. Spotify audio remains on
+// the user's active Spotify Connect device; YouTube playback uses its embed player.
+const SPOTIFY_REDIRECT = 'http://127.0.0.1:43827/callback';
+function officialConfig() {
+  const a = loadAccounts();
+  return { youtubeKey: a.youtubeKey || '', spotifyClientId: a.spotifyClientId || '',
+    spotifyLoggedIn: !!(a.spotify && a.spotify.refreshToken) };
+}
+ipcMain.handle('official-config', () => officialConfig());
+ipcMain.handle('official-save-config', (_e, cfg) => {
+  const a = loadAccounts();
+  const key = String(cfg?.youtubeKey || '').trim();
+  const clientId = String(cfg?.spotifyClientId || '').trim();
+  if (key.length > 200 || (clientId && !/^[a-f0-9]{32}$/i.test(clientId)))
+    throw new Error('平台配置格式无效');
+  a.youtubeKey = key;
+  if (a.spotifyClientId !== clientId) delete a.spotify;
+  a.spotifyClientId = clientId;
+  saveAccounts();
+  return officialConfig();
+});
+ipcMain.handle('youtube-search', async (_e, keyword) => {
+  const key = officialConfig().youtubeKey;
+  if (!key) throw new Error('请先在设置 > 账号中填写 YouTube Data API 密钥');
+  const q = String(keyword || '').trim().slice(0, 150);
+  if (!q) return [];
+  const r = await axios.get('https://www.googleapis.com/youtube/v3/search', {
+    params: { part: 'snippet', q, type: 'video', videoCategoryId: '10',
+      videoEmbeddable: 'true', maxResults: 25, key }, timeout: 12000,
+  });
+  return (r.data.items || []).filter(x => x.id?.videoId).map(x => ({
+    id: x.id.videoId, name: x.snippet.title, artist: x.snippet.channelTitle,
+    album: 'YouTube 音乐视频', cover: x.snippet.thumbnails?.medium?.url || null,
+  }));
+});
+
+async function spotifyToken() {
+  const a = loadAccounts();
+  if (!a.spotifyClientId || !a.spotify?.refreshToken) throw new Error('请先在设置 > 账号中登录 Spotify');
+  if (a.spotify.accessToken && Date.now() < a.spotify.expiresAt - 60000) return a.spotify.accessToken;
+  const r = await axios.post('https://accounts.spotify.com/api/token',
+    new URLSearchParams({ grant_type: 'refresh_token', refresh_token: a.spotify.refreshToken,
+      client_id: a.spotifyClientId }).toString(),
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 12000 });
+  a.spotify.accessToken = r.data.access_token;
+  a.spotify.refreshToken = r.data.refresh_token || a.spotify.refreshToken;
+  a.spotify.expiresAt = Date.now() + r.data.expires_in * 1000;
+  saveAccounts();
+  return a.spotify.accessToken;
+}
+async function spotifyRequest(method, endpoint, data, params) {
+  const token = await spotifyToken();
+  try {
+    const r = await axios({ method, url: 'https://api.spotify.com/v1' + endpoint,
+      data, params, headers: { Authorization: `Bearer ${token}` }, timeout: 12000 });
+    return r.data;
+  } catch (e) {
+    const message = e.response?.data?.error?.message || e.message;
+    throw new Error(message);
+  }
+}
+ipcMain.handle('spotify-login', async () => {
+  const clientId = officialConfig().spotifyClientId;
+  if (!clientId) throw new Error('请先填写 Spotify Client ID');
+  const verifier = crypto.randomBytes(48).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const state = crypto.randomBytes(16).toString('hex');
+  const server = http.createServer();
+  let authTimer;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(43827, '127.0.0.1', resolve);
+    });
+    const auth = new URL('https://accounts.spotify.com/authorize');
+    Object.entries({ client_id: clientId, response_type: 'code', redirect_uri: SPOTIFY_REDIRECT,
+      code_challenge_method: 'S256', code_challenge: challenge, state,
+      scope: 'user-read-playback-state user-modify-playback-state' })
+      .forEach(([k, v]) => auth.searchParams.set(k, v));
+    const code = new Promise((resolve, reject) => {
+      authTimer = setTimeout(() => reject(new Error('Spotify 登录超时')), 120000);
+      server.on('request', (req, res) => {
+        const u = new URL(req.url, SPOTIFY_REDIRECT);
+        if (u.pathname !== '/callback') { res.writeHead(404); res.end(); return; }
+        clearTimeout(authTimer);
+        const error = u.searchParams.get('state') !== state ? 'Spotify 登录校验失败' : u.searchParams.get('error');
+        res.writeHead(error ? 400 : 200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(error || 'Spotify authorization complete. You may close this tab.');
+        if (error) reject(new Error(error)); else resolve(u.searchParams.get('code'));
+      });
+    });
+    await shell.openExternal(auth.href);
+    const authCode = await code;
+    if (!authCode) throw new Error('Spotify 未返回授权码');
+    const r = await axios.post('https://accounts.spotify.com/api/token',
+      new URLSearchParams({ grant_type: 'authorization_code', code: authCode,
+        redirect_uri: SPOTIFY_REDIRECT, client_id: clientId, code_verifier: verifier }).toString(),
+      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 12000 });
+    const a = loadAccounts();
+    a.spotify = { accessToken: r.data.access_token, refreshToken: r.data.refresh_token,
+      expiresAt: Date.now() + r.data.expires_in * 1000 };
+    saveAccounts();
+    return officialConfig();
+  } finally { clearTimeout(authTimer); if (server.listening) server.close(); }
+});
+ipcMain.handle('spotify-logout', () => {
+  delete loadAccounts().spotify;
+  saveAccounts();
+  return officialConfig();
+});
+ipcMain.handle('spotify-search', async (_e, keyword) => {
+  const q = String(keyword || '').trim().slice(0, 150);
+  if (!q) return [];
+  const r = await spotifyRequest('get', '/search', null, { q, type: 'track', limit: 10 });
+  return (r.tracks?.items || []).map(s => ({ id: s.id, uri: s.uri, name: s.name,
+    artist: (s.artists || []).map(a => a.name).join('/'), album: s.album?.name || '',
+    cover: s.album?.images?.[1]?.url || s.album?.images?.[0]?.url || null,
+    duration: Math.round((s.duration_ms || 0) / 1000) }));
+});
+ipcMain.handle('spotify-control', async (_e, action, value) => {
+  if (action === 'play') {
+    if (!/^spotify:track:[A-Za-z0-9]{22}$/.test(value)) throw new Error('Spotify 曲目无效');
+    await spotifyRequest('put', '/me/player/play', { uris: [value] });
+  } else if (action === 'resume') await spotifyRequest('put', '/me/player/play');
+  else if (action === 'pause') await spotifyRequest('put', '/me/player/pause');
+  else if (action === 'seek') await spotifyRequest('put', '/me/player/seek', null,
+    { position_ms: Math.max(0, Math.round(Number(value) * 1000)) });
+  else if (action === 'volume') await spotifyRequest('put', '/me/player/volume', null,
+    { volume_percent: Math.max(0, Math.min(100, Math.round(Number(value) * 100))) });
+  else if (action === 'state') return await spotifyRequest('get', '/me/player');
+  else throw new Error('不支持的 Spotify 控制命令');
+  return true;
+});
 
 // ============================================================
 // 文件管理 IPC（设置页：新建文件夹 / 重命名 / 删除）
@@ -3057,12 +4480,14 @@ if (!gotSingleLock) {
       const isBili = /bilivideo\.com|mountaintoys\.cn|acgvideo\.com|hdslb\.com|bilivideo\.cn|upos-/i.test(u);
       const isNetease = /music\.126\.net/i.test(u);
       const isQq = /qqmusic\.qq\.com|tc\.qq\.com|stream\.qqmusic/i.test(u);
-      if (isBili || isNetease || isQq) {
+      const isYoutubeEmbed = /^https:\/\/www\.youtube\.com\/embed\//i.test(u);
+      if (isBili || isNetease || isQq || isYoutubeEmbed) {
         const h = details.requestHeaders;
         for (const k of Object.keys(h)) {
           if (k.toLowerCase() === 'referer') delete h[k];
         }
-        h['Referer'] = isBili ? 'https://www.bilibili.com/' : (isNetease ? 'https://music.163.com/' : 'https://y.qq.com/');
+        h['Referer'] = isYoutubeEmbed ? 'https://com.mspmusic.player/'
+          : isBili ? 'https://www.bilibili.com/' : (isNetease ? 'https://music.163.com/' : 'https://y.qq.com/');
         h['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
       }
       callback({ requestHeaders: details.requestHeaders });
@@ -3082,7 +4507,8 @@ if (!gotSingleLock) {
         fwdHeaders.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36');
         const range = request.headers.get('Range');
         if (range) fwdHeaders.set('Range', range);
-        const resp = await net.fetch(target, { headers: fwdHeaders });
+        // 透传渲染层的取消信号：换源/切歌 abort fetch 时立即断开上游连接，释放带宽
+        const resp = await net.fetch(target, { headers: fwdHeaders, signal: request.signal });
         return resp;
       } catch (e) {
         return new Response(String(e), { status: 502 });
@@ -3102,8 +4528,10 @@ if (!gotSingleLock) {
         if (!target) return new Response('missing url', { status: 400 });
         const fwdHeaders = new Headers();
         const isQq = /qqmusic\.qq\.com|tc\.qq\.com|stream\.qqmusic/i.test(target);
-        fwdHeaders.set('Referer', isQq ? 'https://y.qq.com/' : 'https://music.163.com/');
+        const isKugou = /kugou\.com/i.test(target);
+        fwdHeaders.set('Referer', isKugou ? 'https://m.kugou.com/' : isQq ? 'https://y.qq.com/' : 'https://music.163.com/');
         fwdHeaders.set('User-Agent', UA_BROWSER);
+        if (isKugou && getKugouCookie()) fwdHeaders.set('Cookie', getKugouCookie());
         const range = request.headers.get('Range');
         if (range) fwdHeaders.set('Range', range);
         const resp = await net.fetch(target, { headers: fwdHeaders, redirect: 'follow' });

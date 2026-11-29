@@ -1,192 +1,212 @@
 /**
- * lan-server.js —— MSP Music 局域网互通服务（PC 作为曲库主机）
+ * lan-server.js — 局域网互通服务（Electron 主进程内运行）
  *
- * 设备发现：UDP 15749
- *   - 手机广播 "MSPMUSIC_QUERY" → 本服务单播回应 ANNOUNCE(JSON)
- *   - 本服务每 3 秒向 255.255.255.255 广播一次 ANNOUNCE
- *   - 同时被动收集其他 MSP 主机（手机共享端）的 ANNOUNCE，供"双向互通"浏览
- * 音频服务：HTTP（默认 15748）
- *   GET  /api/info            设备与曲目数（开放，含 auth 标志）
- *   POST /api/pair            6 位配对码换 token（{pin,device} → {token}）
- *   GET  /api/tracks          曲库摘要 [{id,title,artist,album,duration,ext}]（需 token）
- *   GET  /api/stream/:id      音频（完整 Range/206 支持，ExoPlayer 可拖动）（需 token）
- *   GET  /api/download/:id    附件下载（Content-Disposition）（需 token）
- *   GET  /api/cover/:id       内嵌封面（按需读取，LRU 缓存）（需 token）
- *   GET  /api/lrc/:id         侧车歌词（同名/模糊匹配，UTF-8/GB18030）（需 token）
+ * 职责：
+ * 1. HTTP 服务：向同 WiFi 设备（手机端/其他电脑）共享本机曲库
+ *    - POST /api/pair        配对（6 位配对码 → token）
+ *    - GET  /api/info        设备信息（免鉴权，用于发现校验）
+ *    - GET  /api/tracks      曲库列表（需 token）
+ *    - GET  /api/cover/:id   内嵌封面（需 token，经 hooks.readCover 按需读取）
+ *    - GET  /api/lrc/:id     侧车歌词（需 token，经 hooks.readLrc）
+ *    - GET  /api/stream/:id  音频流（需 token，支持 Range 拖动）
+ *      鉴权方式：请求头 X-MSP-Token 或查询参数 ?t=
+ * 2. UDP 发现：开启共享后周期性广播本机信息，同时监听其他设备的广播
+ *    报文为 JSON：{ app:'mspmusic-lan', v:1, kind, name, port, count, id }
  *
- * 鉴权：除 /api/info、/api/pair、OPTIONS 外全部需要 token，
- *       支持 ?t=TOKEN（媒体/图片标签用）或 X-MSP-Token 头。
+ * 仅使用 Node 内置模块，不引入额外依赖。
  */
 
 const http = require('http');
 const dgram = require('dgram');
-const fs = require('fs');
-const path = require('path');
 const os = require('os');
+const fs = require('fs');
 const crypto = require('crypto');
 
-const DISCOVERY_PORT = 15749;
-const DEFAULT_HTTP_PORT = 15748;
-const PROTOCOL_VERSION = 2;
-const MAGIC_QUERY = 'MSPMUSIC_QUERY';
-const ANNOUNCE_INTERVAL_MS = 3000;
-const PEER_TTL_MS = 12000;
-const COVER_CACHE_MAX = 48;
-const PAIR_FAIL_LIMIT = 5;        // 同一 IP 连续 5 次错码
-const PAIR_LOCK_MS = 60 * 1000;   // 锁定 60 秒
+// ───────────────────────── 常量 ─────────────────────────
 
-const AUDIO_MIME = {
-  '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.m4b': 'audio/mp4',
-  '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg',
-  '.wma': 'audio/x-ms-wma', '.ape': 'audio/ape', '.tak': 'audio/x-tak',
-  '.dsf': 'audio/dsf', '.dff': 'audio/dff', '.wv': 'audio/x-wavpack',
-  '.aiff': 'audio/aiff', '.aif': 'audio/aiff',
+/** HTTP 首选端口，被占用时顺延重试 */
+const HTTP_PORT_BASE = 18753;
+const HTTP_PORT_TRIES = 20;
+
+/** UDP 发现端口（收发同端口） */
+const DISCOVERY_PORT = 45337;
+/** 广播间隔（ms） */
+const BEACON_INTERVAL = 3000;
+/** 对端离线判定（ms），超时未收到广播则从列表移除 */
+const PEER_TTL = 10000;
+
+/** 本实例唯一标识（用于忽略自己的广播） */
+const INSTANCE_ID = crypto.randomBytes(8).toString('hex');
+
+/** 常见音频扩展名 → MIME */
+const MIME_BY_EXT = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.wma': 'audio/x-ms-wma',
+  '.ape': 'audio/x-ape',
+  '.aiff': 'audio/aiff',
+  '.aif': 'audio/aiff',
 };
 
-let state = null;
-// state = { name, httpPort, http, udp, timer, tracks, hooks, coverCache:Map }
+// ───────────────────────── 模块状态 ─────────────────────────
 
-/** 列出本机可用于局域网的 IPv4 地址 */
-function lanIPv4List() {
+let httpServer = null;       // http.Server | null
+let udpSocket = null;        // dgram.Socket | null
+let beaconTimer = null;      // 广播定时器
+let running = false;
+
+let serverName = os.hostname() || 'MSPMusic 电脑';
+let httpPort = 0;
+let pin = '';                // 6 位配对码
+let hooks = {};              // { readCover(filePath), readLrc(filePath) }
+let pairedFile = '';         // 已配对设备持久化路径
+let paired = [];             // [{ token, name, at }]
+let library = [];            // 渲染端同步来的曲库（含 path）
+let trackIndex = new Map();  // id → track
+
+/** 发现的局域网对端：key=ip:port → { ip, port, name, count, kind, id, lastSeen } */
+const peers = new Map();
+
+// ───────────────────────── 工具函数 ─────────────────────────
+
+/** 生成 6 位数字配对码 */
+function genPin() {
+  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+}
+
+/** 曲目 id：路径摘要，曲库反复同步时保持稳定 */
+function trackIdOf(p) {
+  return crypto.createHash('md5').update(String(p)).digest('hex').slice(0, 16);
+}
+
+/** 本机局域网 IPv4 列表 */
+function lanIPs() {
   const out = [];
-  const ifs = os.networkInterfaces();
-  for (const name of Object.keys(ifs)) {
-    for (const ni of ifs[name] || []) {
-      if (ni.family === 'IPv4' && !ni.internal) out.push(ni.address);
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const it of list || []) {
+      if (it.family === 'IPv4' && !it.internal) out.push(it.address);
     }
   }
   return out;
 }
 
-function preferredIP() {
-  const list = lanIPv4List();
-  // 优先常见家用网段
-  return list.find((ip) => /^192\.168\./.test(ip))
-    || list.find((ip) => /^10\./.test(ip))
-    || list.find((ip) => /^172\.(1[6-9]|2\d|3[01])\./.test(ip))
-    || list[0]
-    || '';
+/** 优选私网地址（192.168/10./172.16-31），供状态展示置顶 */
+function preferredIP(ips) {
+  return ips.find((ip) => /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) || ips[0] || '';
 }
 
-function defaultName() {
-  const ip = preferredIP();
-  const tail = ip ? ip.split('.').pop() : os.hostname().slice(0, 8);
-  return `MSP-${tail}`;
-}
-
-function buildAnnounce() {
-  return JSON.stringify({
-    app: 'mspmusic',
-    v: PROTOCOL_VERSION,
-    kind: 'pc',
-    name: state.name,
-    port: state.httpPort,
-    count: state.tracks.length,
-    auth: 1,
-  });
-}
-
-/** 生成 6 位数字配对码（去掉易混字符无意义——纯数字，允许前导零） */
-function generatePin() {
-  return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-}
-
-function newToken() {
-  return crypto.randomBytes(24).toString('hex');
-}
-
-function loadPaired(file) {
-  const map = new Map();
+function loadPaired() {
+  paired = [];
+  if (!pairedFile) return;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    if (raw && Array.isArray(raw.devices)) {
-      for (const d of raw.devices) {
-        if (d && d.token) map.set(d.token, { name: d.name || '设备', created: d.created || Date.now() });
-      }
+    const data = JSON.parse(fs.readFileSync(pairedFile, 'utf-8'));
+    if (Array.isArray(data)) {
+      paired = data.filter((d) => d && typeof d.token === 'string');
     }
-  } catch (e) { /* 首次使用无文件 */ }
-  return map;
+  } catch (e) { /* 文件不存在或损坏：视为无配对设备 */ }
 }
 
 function savePaired() {
-  if (!state.pairedFile) return;
+  if (!pairedFile) return;
   try {
-    const devices = [];
-    for (const [token, d] of state.clients) devices.push({ token, name: d.name, created: d.created });
-    fs.writeFileSync(state.pairedFile, JSON.stringify({ devices }, null, 2), 'utf-8');
+    fs.writeFileSync(pairedFile, JSON.stringify(paired, null, 2), 'utf-8');
   } catch (e) {
-    console.warn('[LAN] 配对设备持久化失败:', e.message);
+    console.warn('[LAN] 配对表写入失败:', e.message);
   }
 }
 
-function sendUdp(message, address, port) {
-  if (!state) return;
-  const buf = Buffer.from(message);
-  state.udp.send(buf, 0, buf.length, port, address, () => {});
+function isValidToken(token) {
+  return !!token && paired.some((d) => d.token === token);
 }
 
-function startUdp() {
-  const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  udp.on('message', (msg, rinfo) => {
-    const text = msg.toString().trim();
-    if (text === MAGIC_QUERY) {
-      // 单播回应查询者（模拟器 NAT / AP 隔离环境也能收到）
-      sendUdp(buildAnnounce(), rinfo.address, rinfo.port);
-      return;
-    }
-    // 其他 MSP 主机（手机共享端）的周期广播 → 收集为对端（双向互通）
-    try {
-      const o = JSON.parse(text);
-      if (o.app !== 'mspmusic' || !o.port) return;
-      if (o.name === state.name && o.port === state.httpPort) return; // 自己的回环广播
-      const ip = rinfo.address;
-      if (!ip || ip.indexOf(':') >= 0) return;
-      state.peers.set(`${ip}:${o.port}`, {
-        name: o.name || 'MSP 设备', kind: o.kind === 'mobile' ? 'mobile' : 'pc',
-        ip, port: o.port, count: o.count || 0, auth: o.auth ? 1 : 0, seen: Date.now(),
+// ───────────────────────── UDP 发现 ─────────────────────────
+
+function beaconPayload() {
+  return JSON.stringify({
+    app: 'mspmusic-lan',
+    v: 1,
+    id: INSTANCE_ID,
+    kind: 'desktop',
+    name: serverName,
+    port: httpPort,
+    count: library.length,
+  });
+}
+
+function sendBeacon() {
+  if (!udpSocket || !running) return;
+  const msg = Buffer.from(beaconPayload());
+  // 广播到 255.255.255.255 及各自网段广播地址，提升复杂网络下的可达性
+  const targets = new Set(['255.255.255.255']);
+  for (const ip of lanIPs()) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length === 4) targets.add(parts.slice(0, 3).join('.') + '.255');
+  }
+  for (const addr of targets) {
+    try { udpSocket.send(msg, 0, msg.length, DISCOVERY_PORT, addr); } catch (e) { /* 忽略单点失败 */ }
+  }
+}
+
+function startDiscovery() {
+  try {
+    udpSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    udpSocket.on('error', (e) => console.warn('[LAN] UDP 错误:', e.message));
+    udpSocket.on('message', (msg, rinfo) => {
+      let data;
+      try { data = JSON.parse(msg.toString()); } catch (e) { return; }
+      if (!data || data.app !== 'mspmusic-lan') return;
+      if (data.id === INSTANCE_ID) return;                 // 忽略自己
+      if (!data.port || !data.name) return;
+      const key = rinfo.address + ':' + data.port;
+      peers.set(key, {
+        ip: rinfo.address,
+        port: data.port,
+        name: String(data.name).slice(0, 60),
+        count: data.count | 0,
+        kind: data.kind === 'mobile' ? 'mobile' : 'desktop',
+        lastSeen: Date.now(),
       });
-    } catch (e) { /* 非本协议包 */ }
-  });
-  udp.on('error', (err) => {
-    console.warn('[LAN] UDP 发现套接字错误:', err.message);
-  });
-  udp.bind(DISCOVERY_PORT, '0.0.0.0', () => {
-    try { udp.setBroadcast(true); } catch (e) { /* 部分环境不支持 */ }
-    console.log(`[LAN] 设备发现已监听 UDP ${DISCOVERY_PORT}`);
-  });
-  return udp;
-}
-
-/** 在首选端口及后续端口上尝试监听 */
-function listenHttp(server, preferred) {
-  return new Promise((resolve, reject) => {
-    let port = preferred;
-    const tryListen = () => {
-      const onError = (err) => {
-        server.removeListener('listening', onListening);
-        if (err.code === 'EADDRINUSE' && port < preferred + 10) {
-          port += 1;
-          server.listen(port, '0.0.0.0');
-        } else {
-          reject(err);
+    });
+    udpSocket.bind(DISCOVERY_PORT, () => {
+      try { udpSocket.setBroadcast(true); } catch (e) { /* 部分平台不支持 */ }
+      sendBeacon();
+      beaconTimer = setInterval(() => {
+        sendBeacon();
+        // 清理超时对端
+        const now = Date.now();
+        for (const [k, p] of peers) {
+          if (now - p.lastSeen > PEER_TTL) peers.delete(k);
         }
-      };
-      const onListening = () => {
-        server.removeListener('error', onError);
-        resolve(port);
-      };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(port, '0.0.0.0');
-    };
-    tryListen();
-  });
+      }, BEACON_INTERVAL);
+      if (beaconTimer.unref) beaconTimer.unref();
+    });
+  } catch (e) {
+    console.warn('[LAN] UDP 发现启动失败:', e.message);
+    udpSocket = null;
+  }
 }
 
-function sendJson(res, code, obj) {
-  const body = Buffer.from(JSON.stringify(obj), 'utf-8');
-  res.writeHead(code, {
+function stopDiscovery() {
+  if (beaconTimer) { clearInterval(beaconTimer); beaconTimer = null; }
+  if (udpSocket) {
+    try { udpSocket.close(); } catch (e) { /* 已关闭 */ }
+    udpSocket = null;
+  }
+  peers.clear();
+}
+
+// ───────────────────────── HTTP 服务 ─────────────────────────
+
+function sendJson(res, status, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
     'Access-Control-Allow-Origin': '*',
@@ -194,364 +214,308 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
-/** token 来源：?t= 查询参数（img/audio 标签）或 X-MSP-Token 头 */
-function extractToken(req, u) {
-  const t = u.searchParams.get('t');
-  if (t) return t;
-  return req.headers['x-msp-token'] || '';
+/** 从请求中取 token：优先 X-MSP-Token 头，其次 ?t= 查询参数 */
+function tokenOf(req, urlObj) {
+  return req.headers['x-msp-token'] || urlObj.searchParams.get('t') || '';
 }
 
-/** 受保护接口鉴权；通过返回 true，失败已回 401 */
-function requireAuth(req, res, u) {
-  const token = extractToken(req, u);
-  const client = token && state.clients.get(token);
-  if (!client) {
-    sendJson(res, 401, { error: 'unpaired' });
-    return false;
-  }
-  client.lastSeen = Date.now();
-  return true;
-}
-
-function readJsonBody(req) {
+function readBody(req) {
   return new Promise((resolve) => {
-    let data = '';
-    req.on('data', (c) => {
-      data += c;
-      if (data.length > 4096) req.destroy();
-    });
-    req.on('end', () => {
-      try { resolve(JSON.parse(data || '{}')); }
-      catch (e) { resolve({}); }
-    });
-    req.on('error', () => resolve({}));
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', () => resolve(Buffer.alloc(0)));
   });
 }
 
-async function handlePair(req, res) {
-  const ip = req.socket.remoteAddress || '?';
-  const now = Date.now();
-  const lock = state.pairLocks.get(ip);
-  if (lock && lock.until > now && lock.fails >= PAIR_FAIL_LIMIT) {
-    sendJson(res, 429, { error: 'locked', retry: Math.ceil((lock.until - now) / 1000) });
-    return;
-  }
-  const body = await readJsonBody(req);
-  const pin = String(body.pin || '').trim();
-  if (!/^\d{6}$/.test(pin) || pin !== state.pin) {
-    const rec = lock || { fails: 0, until: 0 };
-    rec.fails += 1;
-    if (rec.fails >= PAIR_FAIL_LIMIT) rec.until = now + PAIR_LOCK_MS;
-    state.pairLocks.set(ip, rec);
-    sendJson(res, 403, { error: 'bad_pin', fails: rec.fails });
-    return;
-  }
-  state.pairLocks.delete(ip);
-  const token = newToken();
-  state.clients.set(token, {
-    name: String(body.device || '未知设备').slice(0, 40) || '未知设备',
-    created: now, lastSeen: now,
-  });
-  savePaired();
-  console.log(`[LAN] 新设备配对成功: ${state.clients.get(token).name} @${ip}`);
-  sendJson(res, 200, { token, name: state.name });
-}
-
-function getTrack(idStr) {
-  const id = parseInt(idStr, 10);
-  if (!Number.isFinite(id) || id < 0 || id >= state.tracks.length) return null;
-  return state.tracks[id];
-}
-
-/** 统一音频/下载响应：200 全量或 206 Range */
-function serveFile(req, res, filePath, mime, downloadName) {
+/** 音频流响应，支持 Range 拖动 */
+function serveStream(req, res, track) {
+  const filePath = track.path;
   let stat;
-  try { stat = fs.statSync(filePath); }
-  catch (e) { sendJson(res, 404, { error: '文件不存在' }); return; }
-
+  try { stat = fs.statSync(filePath); } catch (e) {
+    res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+    res.end('not found');
+    return;
+  }
   const total = stat.size;
-  const headers = {
+  const mime = MIME_BY_EXT[(track.ext || '').toLowerCase()] || 'application/octet-stream';
+  const baseHeaders = {
     'Content-Type': mime,
     'Accept-Ranges': 'bytes',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'private, max-age=3600',
   };
-  if (downloadName) {
-    const encoded = encodeURIComponent(downloadName).replace(/['()]/g, escape).replace(/\*/g, '%2A');
-    headers['Content-Disposition'] = `attachment; filename="${encoded}"; filename*=UTF-8''${encoded}`;
-  }
-
   const range = req.headers.range;
-  if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range);
-    let start = 0, end = total - 1;
-    if (m) {
-      if (m[1]) start = parseInt(m[1], 10);
-      if (m[2]) end = parseInt(m[2], 10);
-      if (!m[1] && m[2]) { start = Math.max(0, total - parseInt(m[2], 10)); end = total - 1; }
-    }
-    if (start > end || start >= total) {
-      res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+  const m = range && /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (m && (m[1] !== '' || m[2] !== '')) {
+    let start = m[1] === '' ? Math.max(0, total - parseInt(m[2], 10)) : parseInt(m[1], 10);
+    let end = m[2] === '' ? total - 1 : Math.min(total - 1, parseInt(m[2], 10));
+    if (m[1] === '') { end = total - 1; }                      // 后缀范围 bytes=-N
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': 'bytes */' + total });
       res.end();
       return;
     }
-    end = Math.min(end, total - 1);
-    res.writeHead(206, Object.assign(headers, {
+    res.writeHead(206, {
+      ...baseHeaders,
       'Content-Range': `bytes ${start}-${end}/${total}`,
       'Content-Length': end - start + 1,
-    }));
-    const stream = fs.createReadStream(filePath, { start, end });
-    stream.on('error', () => { try { res.destroy(); } catch (e) {} });
-    req.on('close', () => stream.destroy());
-    stream.pipe(res);
+    });
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, { ...baseHeaders, 'Content-Length': total });
+    fs.createReadStream(filePath).pipe(res);
+  }
+}
+
+async function handleRequest(req, res) {
+  const urlObj = new URL(req.url, 'http://localhost');
+  const pathname = urlObj.pathname;
+
+  // CORS 预检
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type,X-MSP-Token',
+    });
+    res.end();
     return;
   }
 
-  res.writeHead(200, Object.assign(headers, { 'Content-Length': total }));
-  const stream = fs.createReadStream(filePath);
-  stream.on('error', () => { try { res.destroy(); } catch (e) {} });
-  req.on('close', () => stream.destroy());
-  stream.pipe(res);
-}
+  // 配对：校验 pin，签发 token
+  if (pathname === '/api/pair' && req.method === 'POST') {
+    const body = await readBody(req);
+    let data = {};
+    try { data = JSON.parse(body.toString() || '{}'); } catch (e) { /* 保持空对象 */ }
+    if (String(data.pin || '') !== pin) {
+      sendJson(res, 403, { error: 'pin mismatch' });
+      return;
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    paired.push({ token, name: String(data.device || '未知设备').slice(0, 60), at: Date.now() });
+    savePaired();
+    sendJson(res, 200, { token });
+    return;
+  }
 
-async function serveCover(res, filePath) {
-  let item = state.coverCache.get(filePath);
-  if (!item) {
-    if (!state.hooks || !state.hooks.readCover) { sendJson(res, 404, { error: 'no cover' }); return; }
+  // 设备信息（免鉴权）
+  if (pathname === '/api/info') {
+    sendJson(res, 200, { name: serverName, kind: 'desktop', count: library.length, v: 1 });
+    return;
+  }
+
+  // 以下接口均需 token
+  if (!isValidToken(tokenOf(req, urlObj))) {
+    sendJson(res, 401, { error: 'unauthorized' });
+    return;
+  }
+
+  if (pathname === '/api/tracks') {
+    sendJson(res, 200, {
+      tracks: library.map((t) => ({
+        id: trackIdOf(t.path),
+        title: t.title || '',
+        artist: t.artist || '',
+        album: t.album || '',
+        duration: t.duration || 0,
+      })),
+    });
+    return;
+  }
+
+  const mStream = /^\/api\/stream\/([0-9a-f]{16})$/.exec(pathname);
+  if (mStream) {
+    const track = trackIndex.get(mStream[1]);
+    if (!track) { sendJson(res, 404, { error: 'not found' }); return; }
+    serveStream(req, res, track);
+    return;
+  }
+
+  const mCover = /^\/api\/cover\/([0-9a-f]{16})$/.exec(pathname);
+  if (mCover) {
+    const track = trackIndex.get(mCover[1]);
+    if (!track || !hooks.readCover) { sendJson(res, 404, { error: 'not found' }); return; }
     try {
-      const info = await state.hooks.readCover(filePath);
-      if (!info || !info.dataBase64) { sendJson(res, 404, { error: 'no cover' }); return; }
-      item = { mime: info.format && info.format.includes('/') ? info.format : `image/${info.format || 'jpeg'}`, base64: info.dataBase64 };
-      state.coverCache.set(filePath, item);
-      if (state.coverCache.size > COVER_CACHE_MAX) {
-        const firstKey = state.coverCache.keys().next().value;
-        state.coverCache.delete(firstKey);
-      }
-    } catch (e) {
-      sendJson(res, 404, { error: 'cover error' });
-      return;
-    }
-  }
-  const body = Buffer.from(item.base64, 'base64');
-  res.writeHead(200, {
-    'Content-Type': item.mime,
-    'Content-Length': body.length,
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'private, max-age=86400',
-  });
-  res.end(body);
-}
-
-function serveLrc(res, filePath) {
-  if (!state.hooks || !state.hooks.readLrc) { sendJson(res, 404, { error: 'no lrc' }); return; }
-  let text = state.hooks.readLrc(filePath);
-  if (!text) { sendJson(res, 404, { error: 'no lrc' }); return; }
-  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1); // 剥 UTF-8 BOM
-  const body = Buffer.from(text, 'utf-8');
-  res.writeHead(200, {
-    'Content-Type': 'text/plain; charset=utf-8',
-    'Content-Length': body.length,
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'private, max-age=3600',
-  });
-  res.end(body);
-}
-
-function handleRequest(req, res) {
-  try {
-    const u = new URL(req.url, 'http://localhost');
-    const p = u.pathname;
-
-    if (p === '/api/info' && req.method === 'GET') {
-      sendJson(res, 200, {
-        app: 'mspmusic', v: PROTOCOL_VERSION, kind: 'pc',
-        name: state.name, count: state.tracks.length, auth: 1,
-        ips: lanIPv4List(),
-      });
-      return;
-    }
-    if (p === '/api/pair' && req.method === 'POST') {
-      handlePair(req, res);
-      return;
-    }
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
+      const cover = await hooks.readCover(track.path);
+      if (!cover || !cover.dataBase64) { sendJson(res, 404, { error: 'no cover' }); return; }
+      const buf = Buffer.from(cover.dataBase64, 'base64');
+      res.writeHead(200, {
+        'Content-Type': cover.format || 'image/jpeg',
+        'Content-Length': buf.length,
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Range, Content-Type, X-MSP-Token',
+        'Cache-Control': 'public, max-age=3600',
       });
-      res.end();
-      return;
+      res.end(buf);
+    } catch (e) {
+      sendJson(res, 500, { error: e.message });
     }
-    // 以下全部需要配对 token
-    if (!requireAuth(req, res, u)) return;
-
-    if (p === '/api/tracks' && req.method === 'GET') {
-      // 对外只暴露摘要字段，path 等内部信息不泄漏给手机端
-      // id 一律以数组下标为准（getTrack 按下标取），渲染端推送的数据本身不带 id
-      const safe = state.tracks.map((t, i) => ({
-        id: i, title: t.title, artist: t.artist, album: t.album,
-        duration: t.duration, ext: t.ext,
-      }));
-      sendJson(res, 200, { tracks: safe });
-      return;
-    }
-    let m;
-    if ((m = /^\/api\/(stream|download)\/(\d+)$/.exec(p)) && req.method === 'GET') {
-      const t = getTrack(m[2]);
-      if (!t || !t.path) { sendJson(res, 404, { error: '曲目不存在' }); return; }
-      const mime = AUDIO_MIME[t.ext] || 'application/octet-stream';
-      const dlName = m[1] === 'download'
-        ? `${t.title || path.basename(t.path)}${t.ext || ''}` : null;
-      serveFile(req, res, t.path, mime, dlName);
-      return;
-    }
-    if ((m = /^\/api\/cover\/(\d+)$/.exec(p)) && req.method === 'GET') {
-      const t = getTrack(m[1]);
-      if (!t) { sendJson(res, 404, { error: '曲目不存在' }); return; }
-      serveCover(res, t.path);
-      return;
-    }
-    if ((m = /^\/api\/lrc\/(\d+)$/.exec(p)) && req.method === 'GET') {
-      const t = getTrack(m[1]);
-      if (!t) { sendJson(res, 404, { error: '曲目不存在' }); return; }
-      serveLrc(res, t.path);
-      return;
-    }
-    sendJson(res, 404, { error: 'not found' });
-  } catch (err) {
-    console.warn('[LAN] 请求处理异常:', err.message);
-    try { sendJson(res, 500, { error: 'server error' }); } catch (e) {}
+    return;
   }
+
+  const mLrc = /^\/api\/lrc\/([0-9a-f]{16})$/.exec(pathname);
+  if (mLrc) {
+    const track = trackIndex.get(mLrc[1]);
+    if (!track || !hooks.readLrc) { sendJson(res, 404, { error: 'not found' }); return; }
+    try {
+      const lrc = await hooks.readLrc(track.path);
+      if (!lrc) { sendJson(res, 404, { error: 'no lrc' }); return; }
+      sendJson(res, 200, { lrc });
+    } catch (e) {
+      sendJson(res, 500, { error: e.message });
+    }
+    return;
+  }
+
+  sendJson(res, 404, { error: 'not found' });
 }
 
-// ───────────────────────── 对外接口 ─────────────────────────
+// ───────────────────────── 对外 API ─────────────────────────
 
-async function start(opts) {
-  opts = opts || {};
-  if (state) return { ok: true, port: state.httpPort, reused: true };
+/**
+ * 启动局域网服务
+ * @param {{name?:string, pin?:string, pairedFile?:string, hooks?:object}} opts
+ * @returns {Promise<{pin:string, port:number, ips:string[], preferredIP:string}>}
+ */
+async function start(opts = {}) {
+  if (running) return statusPayload();
+  if (opts.pairedFile) pairedFile = opts.pairedFile;
+  hooks = opts.hooks || {};
+  if (opts.name) serverName = String(opts.name).slice(0, 40);
+  pin = opts.pin || genPin();
+  loadPaired();
 
-  const httpServer = http.createServer(handleRequest);
-  let port;
-  try {
-    port = await listenHttp(httpServer, opts.port || DEFAULT_HTTP_PORT);
-  } catch (e) {
-    console.warn('[LAN] HTTP 服务启动失败:', e.message);
-    throw e;
-  }
+  httpServer = http.createServer((req, res) => {
+    handleRequest(req, res).catch((e) => {
+      try { sendJson(res, 500, { error: e.message }); } catch (e2) { /* 响应可能已发出 */ }
+    });
+  });
 
-  state = {
-    name: opts.name || defaultName(),
-    httpPort: port,
-    http: httpServer,
-    udp: null,
-    timer: null,
-    tracks: [],
-    hooks: opts.hooks || null,
-    coverCache: new Map(),
-    pin: opts.pin || generatePin(),
-    pairedFile: opts.pairedFile || null,
-    clients: opts.pairedFile ? loadPaired(opts.pairedFile) : new Map(),
-    peers: new Map(),
-    pairLocks: new Map(),
-  };
-  state.udp = startUdp();
-  state.timer = setInterval(() => {
-    sendUdp(buildAnnounce(), '255.255.255.255', DISCOVERY_PORT);
-    prunePeers();
-  }, ANNOUNCE_INTERVAL_MS);
+  // 端口占用时顺延重试
+  httpPort = await new Promise((resolve, reject) => {
+    let port = HTTP_PORT_BASE;
+    const tryListen = () => {
+      httpServer.once('error', onErr);
+      httpServer.listen(port, '0.0.0.0', () => {
+        httpServer.removeListener('error', onErr);
+        resolve(port);
+      });
+    };
+    const onErr = (e) => {
+      if (e.code === 'EADDRINUSE' && port < HTTP_PORT_BASE + HTTP_PORT_TRIES) {
+        port += 1;
+        tryListen();
+      } else {
+        reject(e);
+      }
+    };
+    tryListen();
+  });
 
-  console.log(`[LAN] 局域网服务已启动: 名称="${state.name}" HTTP=${port} 配对码=${state.pin} 曲目=0`);
-  return { ok: true, port, name: state.name, pin: state.pin, ips: lanIPv4List() };
+  running = true;
+  startDiscovery();
+  console.log(`[LAN] 共享服务已启动：端口 ${httpPort}，设备名「${serverName}」`);
+  return statusPayload();
 }
 
 function stop() {
-  if (!state) return;
-  clearInterval(state.timer);
-  try { state.udp.close(); } catch (e) {}
-  try { state.http.close(); } catch (e) {}
-  console.log('[LAN] 局域网服务已停止');
-  state = null;
+  if (!running) return;
+  stopDiscovery();
+  if (httpServer) {
+    try { httpServer.close(); } catch (e) { /* 已关闭 */ }
+    httpServer = null;
+  }
+  running = false;
+  httpPort = 0;
+  console.log('[LAN] 共享服务已停止');
 }
 
-function isRunning() { return !!state; }
+function isRunning() {
+  return running;
+}
 
 function setName(name) {
-  if (state && name) state.name = String(name).slice(0, 40);
+  serverName = String(name || '').slice(0, 40) || serverName;
+  sendBeacon(); // 立即重新广播，让对端尽快看到新名称
 }
 
-/** 渲染端推送曲库（全量替换；仅本地物理文件，CUE 虚拟轨由调用方过滤） */
-function setLibrary(tracks) {
-  if (!state) return false;
-  state.tracks = Array.isArray(tracks) ? tracks.filter((t) => t && t.path) : [];
-  state.coverCache.clear();
-  console.log(`[LAN] 曲库已同步: ${state.tracks.length} 首`);
-  return true;
-}
-
-function getPin() { return state ? state.pin : ''; }
-
+/** 重新生成配对码（不影响已配对设备），返回新配对码 */
 function regenPin() {
-  if (!state) return '';
-  state.pin = generatePin();
-  // 换码不影响已配对设备（token 仍有效），仅阻止新配对
-  console.log(`[LAN] 配对码已更换: ${state.pin}`);
-  return state.pin;
+  pin = genPin();
+  return pin;
 }
 
-/** 已配对设备列表（token 脱敏后给 UI） */
-function listClients() {
-  if (!state) return [];
-  const out = [];
-  for (const [token, d] of state.clients) {
-    out.push({ id: token.slice(0, 8), name: d.name, created: d.created, lastSeen: d.lastSeen || d.created });
-  }
-  return out;
-}
-
-function unpair(idPrefix) {
-  if (!state) return false;
-  for (const token of state.clients.keys()) {
-    if (token.startsWith(idPrefix)) {
-      state.clients.delete(token);
-      savePaired();
-      return true;
-    }
+/** 解除配对（id 为 token 前 8 位），返回是否移除成功 */
+function unpair(id) {
+  const before = paired.length;
+  paired = paired.filter((d) => !d.token.startsWith(String(id)));
+  if (paired.length !== before) {
+    savePaired();
+    return true;
   }
   return false;
 }
 
-function prunePeers() {
-  const now = Date.now();
-  for (const [k, p] of state.peers) {
-    if (now - p.seen > PEER_TTL_MS) state.peers.delete(k);
-  }
-}
-
-/** 附近的其他 MSP 主机（手机共享端），供电脑端浏览 */
+/** 附近在线对端列表 */
 function getPeers() {
-  if (!state) return [];
-  prunePeers();
-  return Array.from(state.peers.values());
+  return [...peers.values()].map((p) => ({
+    ip: p.ip,
+    port: p.port,
+    name: p.name,
+    count: p.count,
+    kind: p.kind,
+  }));
 }
 
-function getStatus(fallback) {
+/**
+ * 状态快照（供设置页展示）
+ * @param {{name?:string}} [cfg] 持久化配置（名称在未运行时取自配置）
+ */
+function getStatus(cfg = {}) {
+  if (!running) {
+    return {
+      running: false,
+      name: cfg.name || serverName,
+      port: 0,
+      ips: [],
+      preferredIP: '',
+      count: library.length,
+      pin: '',
+      clients: [],
+    };
+  }
+  return statusPayload(cfg);
+}
+
+function statusPayload(cfg = {}) {
+  const ips = lanIPs();
   return {
-    running: !!state,
-    port: state ? state.httpPort : (fallback && fallback.port) || DEFAULT_HTTP_PORT,
-    name: state ? state.name : (fallback && fallback.name) || defaultName(),
-    pin: state ? state.pin : (fallback && fallback.pin) || '',
-    clients: state ? listClients() : [],
-    peers: state ? getPeers() : [],
-    ips: lanIPv4List(),
-    preferredIP: preferredIP(),
-    count: state ? state.tracks.length : 0,
-    discoveryPort: DISCOVERY_PORT,
+    running: true,
+    name: serverName || cfg.name || '',
+    port: httpPort,
+    ips,
+    preferredIP: preferredIP(ips),
+    count: library.length,
+    pin,
+    // 已配对设备：id 取 token 前 8 位（与 unpair 对应）
+    clients: paired.map((d) => ({ id: d.token.slice(0, 8), name: d.name })),
   };
 }
 
+/** 渲染端全量同步曲库 */
+function setLibrary(tracks) {
+  library = Array.isArray(tracks) ? tracks.filter((t) => t && t.path) : [];
+  trackIndex = new Map(library.map((t) => [trackIdOf(t.path), t]));
+  sendBeacon(); // 曲目数变化，广播刷新对端展示
+}
+
 module.exports = {
-  start, stop, isRunning, setName, setLibrary, getStatus,
-  getPin, regenPin, listClients, unpair, getPeers,
-  DEFAULT_HTTP_PORT, DISCOVERY_PORT,
+  start,
+  stop,
+  isRunning,
+  setName,
+  regenPin,
+  unpair,
+  getPeers,
+  getStatus,
+  setLibrary,
 };

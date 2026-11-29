@@ -66,10 +66,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineMute: (m) => ipcRenderer.invoke('engine:mute', m),
   /** 应用 DSP（EQ/声场/Crossfeed/压缩限幅/延迟/SRC/FIR） */
   engineSetDsp: (cfg) => ipcRenderer.invoke('engine:dsp', cfg),
+  /** 设置 ReplayGain：{ mode: 'track'|'album'|'no', preamp: number, clip: boolean } */
+  engineSetReplayGain: (cfg) => ipcRenderer.invoke('engine:replaygain', cfg),
+  /** 设置缓冲档位：'low'|'balanced'|'stable' */
+  engineSetBuffer: (profile) => ipcRenderer.invoke('engine:buffer', profile),
+  /** 设置低负载模式 */
+  engineSetLowPower: (on) => ipcRenderer.invoke('engine:lowpower', on),
   /** 引擎状态 { available, ready, softvol, error, props } */
   engineStatus: () => ipcRenderer.invoke('engine:status'),
   /** 选择 FIR 卷积脉冲响应文件，返回路径或 null */
   pickIrFile: () => ipcRenderer.invoke('pick-ir-file'),
+  /** 选择 APO 配置文件，返回 { path, content } 或 null */
+  pickApoFile: () => ipcRenderer.invoke('pick-apo-file'),
 
   /** ── 硬件系统音量（Windows Core Audio / IAudioEndpointVolume）── */
   /** 启动音量控制并读取当前值：{ ok, volume(0..1), muted } */
@@ -163,26 +171,57 @@ contextBridge.exposeInMainWorld('electronAPI', {
   neteaseSendCaptcha: (phone) => ipcRenderer.invoke('netease-send-captcha', phone),
   neteaseLogout: () => ipcRenderer.invoke('netease-logout'),
   neteaseStatus: () => ipcRenderer.invoke('netease-status'),
+  neteaseSyncFavorites: () => ipcRenderer.invoke('netease-sync-favorites'),
+  neteaseLikeSong: (id, like) => ipcRenderer.invoke('netease-like', id, like),
+  neteaseRecommend: () => ipcRenderer.invoke('netease-recommend'),
   neteaseWebLogin: () => ipcRenderer.invoke('netease-web-login'),
 
   /** ── B站 ── */
   bilibiliSearch: (keyword) => ipcRenderer.invoke('bilibili-search', keyword),
+  bilibiliPopular: (opts) => ipcRenderer.invoke('bilibili-popular', opts),
+  bilibiliDanmaku: (cid) => ipcRenderer.invoke('bilibili-danmaku', cid),
+  bilibiliComments: (bvid) => ipcRenderer.invoke('bilibili-comments', bvid),
   bilibiliVideoUrl: (bvid) => ipcRenderer.invoke('bilibili-video-url', bvid),
   bilibiliQrcode: () => ipcRenderer.invoke('bilibili-qrcode'),
   bilibiliPollQrcode: (qrcodeKey) => ipcRenderer.invoke('bilibili-poll-qrcode', qrcodeKey),
   bilibiliLogout: () => ipcRenderer.invoke('bilibili-logout'),
   bilibiliStatus: () => ipcRenderer.invoke('bilibili-status'),
   bilibiliSmsLogin: () => ipcRenderer.invoke('bilibili-sms-login'),
+  bilibiliMyInfo: () => ipcRenderer.invoke('bilibili-my-info'),
+  bilibiliFavorites: () => ipcRenderer.invoke('bilibili-favorites'),
+  bilibiliCreativeStats: () => ipcRenderer.invoke('bilibili-creative-stats'),
+  bilibiliCreativeWorks: (pn, ps) => ipcRenderer.invoke('bilibili-creative-works', pn, ps),
+  bilibiliCoinLog: (pn, ps) => ipcRenderer.invoke('bilibili-coin-log', pn, ps),
+  bilibiliFavList: (folderId, pn, ps, order) => ipcRenderer.invoke('bilibili-fav-list', folderId, pn, ps, order),
+  bilibiliFavAdd: (aid, folderId) => ipcRenderer.invoke('bilibili-fav-add', aid, folderId),
+  bilibiliFavRemove: (aid, folderId) => ipcRenderer.invoke('bilibili-fav-remove', aid, folderId),
+  // 通用：打开外部链接
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
   // QQ音乐
   qqSearch: (keyword) => ipcRenderer.invoke('qq-search', keyword),
   qqSongUrl: (songmid) => ipcRenderer.invoke('qq-song-url', songmid),
   qqLyric: (songmid) => ipcRenderer.invoke('qq-lyric', songmid),
   qqQrcode: () => ipcRenderer.invoke('qq-qrcode'),
+  qqSyncFavorites: () => ipcRenderer.invoke('qq-sync-favorites'),
+  qqLikeSong: (songmid, songid, like) => ipcRenderer.invoke('qq-like', songmid, songid, like),
   qqPollQrcode: (qrsig) => ipcRenderer.invoke('qq-poll-qrcode', qrsig),
   qqLoginSave: (cookie) => ipcRenderer.invoke('qq-login-save', cookie),
   qqLogout: () => ipcRenderer.invoke('qq-logout'),
   qqStatus: () => ipcRenderer.invoke('qq-status'),
   qqSmsLogin: () => ipcRenderer.invoke('qq-sms-login'),
+  // 酷狗音乐
+  kugouSearch: (keyword) => ipcRenderer.invoke('kugou-search', keyword),
+  kugouSongUrl: (hash, albumId) => ipcRenderer.invoke('kugou-song-url', hash, albumId),
+  kugouLogin: () => ipcRenderer.invoke('kugou-login'),
+  kugouLogout: () => ipcRenderer.invoke('kugou-logout'),
+  kugouStatus: () => ipcRenderer.invoke('kugou-status'),
+  officialConfig: () => ipcRenderer.invoke('official-config'),
+  officialSaveConfig: (config) => ipcRenderer.invoke('official-save-config', config),
+  youtubeSearch: (keyword) => ipcRenderer.invoke('youtube-search', keyword),
+  spotifyLogin: () => ipcRenderer.invoke('spotify-login'),
+  spotifyLogout: () => ipcRenderer.invoke('spotify-logout'),
+  spotifySearch: (keyword) => ipcRenderer.invoke('spotify-search', keyword),
+  spotifyControl: (action, value) => ipcRenderer.invoke('spotify-control', action, value),
 
   /** ── 局域网互通（手机端浏览/播放/下载本机曲库）── */
   /** 状态：{running, port, name, ips, preferredIP, count} */
