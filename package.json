@@ -12,6 +12,10 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "build:ui": "node build.mjs",
+    "dev:ui": "node build.mjs --watch",
+    "test:smoke": "electron . --nav-test",
+    "test:unit": "node --test tests/*.test.mjs",
     "pack": "electron-builder --dir",
     "dist": "electron-builder"
   },
@@ -26,13 +30,13 @@
       "main.js",
       "preload.js",
       "login-preload.js",
-      "lan-server.js",
       "index.html",
       "ui-shell.css",
       "mpv-engine.js",
       "default_cover.png",
-      "db.js"
-    ],
+    "db.js",
+    "dist/**"
+  ],
     "extraResources": [
       {
         "from": "bin/mpv",
@@ -91,6 +95,7 @@
   },
   "devDependencies": {
     "electron": "^33.0.0",
-    "electron-builder": "^25.0.0"
+    "electron-builder": "^25.0.0",
+    "esbuild": "^0.28.2"
   }
 }

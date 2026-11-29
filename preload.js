@@ -223,19 +223,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   spotifySearch: (keyword) => ipcRenderer.invoke('spotify-search', keyword),
   spotifyControl: (action, value) => ipcRenderer.invoke('spotify-control', action, value),
 
-  /** ── 局域网互通（手机端浏览/播放/下载本机曲库）── */
-  /** 状态：{running, port, name, ips, preferredIP, count} */
-  lanGetStatus: () => ipcRenderer.invoke('lan:get-status'),
-  /** 开关/改名：{ enabled?:boolean, name?:string } */
-  lanSet: (opts) => ipcRenderer.invoke('lan:set', opts),
-  /** 全量同步本地曲库：[{id,title,artist,album,duration,ext,path}] */
-  lanSyncLibrary: (tracks) => ipcRenderer.send('lan:sync-library', tracks),
-  /** 更换 6 位配对码，返回新码 */
-  lanRegenPin: () => ipcRenderer.invoke('lan:regen-pin'),
-  /** 解除已配对设备（id 为 token 前 8 位） */
-  lanUnpair: (id) => ipcRenderer.invoke('lan:unpair', id),
-  /** 附近的手机共享端列表 */
-  lanGetPeers: () => ipcRenderer.invoke('lan:get-peers'),
-  /** 代请求手机端 API（配对/取曲库），音频与封面由标签直连 */
-  lanPeerRequest: (req) => ipcRenderer.invoke('lan:peer-request', req),
+  /** ── 独立服务器（首次启动二选一：本地 / 连接服务器）── */
+  serverGetProfile: () => ipcRenderer.invoke('server:get-profile'),
+  serverSetMode: (mode) => ipcRenderer.invoke('server:set-mode', mode),
+  serverLogin: (opts) => ipcRenderer.invoke('server:login', opts),
+  serverLogout: () => ipcRenderer.invoke('server:logout'),
+  serverRequest: (req) => ipcRenderer.invoke('server:request', req),
 });

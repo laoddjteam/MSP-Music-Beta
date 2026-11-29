@@ -1,0 +1,7 @@
+# 复制为 server.yaml 后按需修改；也可以用环境变量覆盖同名键（大写）
+host: 127.0.0.1
+port: 18753
+dataDir: ./data
+mediaDir: /srv/music
+# 可选：只允许这个 origin 跨域访问；Electron 走 IPC 时留空即可
+allowOrigin:

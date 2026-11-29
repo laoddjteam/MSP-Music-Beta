@@ -2,4 +2,10 @@ node_modules/
 *.log
 index.ui-shell-backup.html
 bin/
+!msp-server/bin/
 release-new/
+msp-server/data/
+msp-server/.smoke/
+msp-server/.smoke*/
+.electron-test/
+.workbuddy/

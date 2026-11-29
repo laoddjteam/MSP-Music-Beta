@@ -16,7 +16,6 @@ const url = require('url');
 const { spawn, spawnSync } = require('child_process');
 const mmRaw = require('music-metadata');
 const mpvEngine = require('./mpv-engine');
-const lanServer = require('./lan-server');
 const libraryDb = require('./db');
 
 // 防止登录页（QQ等）检测到自动化环境，须在 app ready 前设置
@@ -3719,119 +3718,120 @@ ipcMain.on('request-song-info', (event, filePath) => {
   enqueueMetaRequest(filePath, event.sender);
 });
 
-// ───────────────────────── 局域网互通 ─────────────────────────
+// ───────────────────────── 独立服务器连接 ─────────────────────────
 
-function lanConfigPath() {
-  return path.join(app.getPath('userData'), 'lan-config.json');
+function serverProfilePath() {
+  return path.join(app.getPath('userData'), 'server-profile.json');
 }
-function lanPairedPath() {
-  return path.join(app.getPath('userData'), 'lan-paired.json');
+function serverSessionPath() {
+  return path.join(app.getPath('userData'), 'server-session.json');
 }
-function lanServerHooks() {
-  return {
-    // 按需读内嵌封面（返回 {format, dataBase64}）
-    readCover: async (filePath) => {
-      const dataUrl = await MusicMetaFetcher.readCover(filePath);
-      if (!dataUrl) return null;
-      const m = /^data:([^;,]+);base64,(.*)$/s.exec(dataUrl);
-      return m ? { format: m[1], dataBase64: m[2] } : null;
-    },
-    // 侧车歌词（带时间轴原文）
-    readLrc: (filePath) => {
-      const lrc = MusicMetaFetcher.readLocalLRC(filePath);
-      return lrc ? lrc.syncedLyrics : null;
-    },
-  };
+function readServerProfile() {
+  try {
+    return { mode: 'local', address: '', account: '', ...JSON.parse(fs.readFileSync(serverProfilePath(), 'utf-8')) };
+  } catch (e) { return { mode: 'local', address: '', account: '' }; }
 }
-/** 启动参数（带持久化配对码与已配对设备表）；首次启动生成的 pin 回写配置 */
-async function startLanWithConfig(cfg) {
-  const r = await lanServer.start({
-    name: cfg.name || undefined,
-    pin: cfg.pin || undefined,
-    pairedFile: lanPairedPath(),
-    hooks: lanServerHooks(),
-  });
-  if (r.pin && r.pin !== cfg.pin) {
-    cfg.pin = r.pin;
-    writeLanConfig(cfg);
+function writeServerProfile(profile) {
+  try { fs.writeFileSync(serverProfilePath(), JSON.stringify(profile, null, 2), 'utf-8'); }
+  catch (e) { console.warn('[server] 档案写入失败:', e.message); }
+}
+function readServerSession() {
+  try { return JSON.parse(fs.readFileSync(serverSessionPath(), 'utf-8')); }
+  catch (e) { return null; }
+}
+function writeServerSession(session) {
+  try {
+    fs.writeFileSync(serverSessionPath(), JSON.stringify(session), { mode: 0o600 });
+  } catch (e) { console.warn('[server] 会话写入失败:', e.message); }
+}
+function normalizeServerAddress(input) {
+  let s = String(input || '').trim().replace(/\/+$/, '');
+  if (!s) throw new Error('请输入服务器地址');
+  if (!/^https?:\/\//i.test(s)) {
+    const host = s.split(/[:/]/)[0];
+    s = (/^(localhost|127\.0\.0\.1)$/i.test(host) ? 'http://' : 'https://') + s;
   }
-  return r;
-}
-function readLanConfig() {
-  try {
-    return JSON.parse(fs.readFileSync(lanConfigPath(), 'utf-8'));
-  } catch (e) { return { enabled: false, name: '' }; }
-}
-function writeLanConfig(cfg) {
-  try { fs.writeFileSync(lanConfigPath(), JSON.stringify(cfg, null, 2), 'utf-8'); }
-  catch (e) { console.warn('[LAN] 配置写入失败:', e.message); }
+  return s;
 }
 
-ipcMain.handle('lan:get-status', () => lanServer.getStatus(readLanConfig()));
+ipcMain.handle('server:get-profile', () => readServerProfile());
+ipcMain.handle('server:set-mode', (_e, mode) => {
+  const p = readServerProfile();
+  p.mode = mode === 'server' ? 'server' : 'local';
+  writeServerProfile(p);
+  return p;
+});
 
-/** 开关局域网服务：{ enabled:boolean, name?:string } */
-ipcMain.handle('lan:set', async (_event, opts) => {
-  const cfg = readLanConfig();
-  if (typeof opts.name === 'string') cfg.name = opts.name.trim().slice(0, 40);
-  if (typeof opts.enabled === 'boolean') cfg.enabled = opts.enabled;
-  writeLanConfig(cfg);
+ipcMain.handle('server:login', async (_e, opts) => {
   try {
-    if (cfg.enabled && !lanServer.isRunning()) {
-      const r = await startLanWithConfig(cfg);
-      return { ok: true, ...r };
+    const base = normalizeServerAddress(opts && opts.address);
+    const resp = await axios({
+      url: base + '/api/v1/auth/login',
+      method: 'POST',
+      data: {
+        account: String((opts && opts.account) || '').trim(),
+        password: String((opts && opts.password) || ''),
+        device: String((opts && opts.device) || 'desktop'),
+      },
+      timeout: 10000,
+      validateStatus: () => true,
+    });
+    if (resp.status !== 200) {
+      return { ok: false, error: (resp.data && resp.data.error && resp.data.error.message) || '登录失败' };
     }
-    if (!cfg.enabled && lanServer.isRunning()) lanServer.stop();
-    if (cfg.enabled && cfg.name) lanServer.setName(cfg.name);
-    return { ok: true, ...lanServer.getStatus(cfg) };
+    const session = { address: base, ...resp.data };
+    writeServerSession(session);
+    const profile = { ...readServerProfile(), mode: 'server', address: base, account: String((opts && opts.account) || '').trim() };
+    writeServerProfile(profile);
+    return { ok: true, profile, user: resp.data.user };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 });
 
-/** 更换配对码（不影响已配对设备） */
-ipcMain.handle('lan:regen-pin', () => {
-  const pin = lanServer.regenPin();
-  if (pin) {
-    const cfg = readLanConfig();
-    cfg.pin = pin;
-    writeLanConfig(cfg);
-  }
-  return pin;
+ipcMain.handle('server:logout', () => {
+  try { fs.unlinkSync(serverSessionPath()); } catch (e) {}
+  const p = readServerProfile();
+  p.mode = 'local';
+  writeServerProfile(p);
+  return { ok: true };
 });
 
-/** 解除已配对设备（id 为 token 前 8 位） */
-ipcMain.handle('lan:unpair', (_e, id) => lanServer.unpair(String(id || '')));
-
-/** 附近的手机共享端（需本机共享已开启，UDP 发现套接字才在监听） */
-ipcMain.handle('lan:get-peers', () => lanServer.getPeers());
-
-/**
- * 代渲染端请求手机共享端（规避渲染端 CSP/CORS；音频流与封面仍由标签直连）
- * {base, method?, path, body?, token?} → {status, data}
- */
-ipcMain.handle('lan:peer-request', async (_e, req) => {
+/** { method, path, body, auth } → { status, data, error } */
+ipcMain.handle('server:request', async (_e, req) => {
   try {
-    if (!req || !req.base || !req.path) return { status: 0, error: 'bad args' };
-    const url = req.base.replace(/\/+$/, '') + req.path;
+    const session = readServerSession();
+    if (!session || !session.address) return { status: 0, error: '尚未连接服务器' };
     const headers = { Accept: 'application/json, text/plain, */*' };
-    if (req.token) headers['X-MSP-Token'] = req.token;
-    const resp = await axios({
-      url,
+    if (req.auth !== false && session.access_token) headers.Authorization = 'Bearer ' + session.access_token;
+    const doRequest = () => axios({
+      url: session.address + String(req.path || ''),
       method: req.method || 'GET',
       headers,
-      data: req.body || undefined,
-      timeout: 8000,
+      data: req.body,
+      timeout: 15000,
       validateStatus: () => true,
     });
+    let resp = await doRequest();
+    if (resp.status === 401 && req.auth !== false && session.refresh_token) {
+      const refresh = await axios({
+        url: session.address + '/api/v1/auth/refresh',
+        method: 'POST',
+        data: { refresh_token: session.refresh_token },
+        timeout: 10000,
+        validateStatus: () => true,
+      });
+      if (refresh.status === 200) {
+        Object.assign(session, refresh.data);
+        writeServerSession(session);
+        headers.Authorization = 'Bearer ' + session.access_token;
+        resp = await doRequest();
+      }
+    }
     return { status: resp.status, data: resp.data };
   } catch (e) {
     return { status: 0, error: e.message };
   }
-});
-
-/** 渲染端全量同步本地曲库（仅物理文件，CUE 虚拟轨请过滤） */
-ipcMain.on('lan:sync-library', (_event, tracks) => {
-  if (lanServer.isRunning()) lanServer.setLibrary(tracks);
 });
 
 /** 获取文件夹内音频文件预览（用于侧边栏显示）
@@ -4467,12 +4467,6 @@ if (!gotSingleLock) {
 
     // 旧版 metadata-cache.json → 16 分片迁移（首次运行时执行）
     migrateOldMetaCache();
-
-    // 局域网互通：若上次开启则自动启动（手机端无需等待界面操作即可发现电脑）
-    const lanCfg = readLanConfig();
-    if (lanCfg.enabled) {
-      startLanWithConfig(lanCfg).catch((e) => console.warn('[LAN] 自启动失败:', e.message));
-    }
 
     // 给 B站 CDN、网易云音频、QQ音乐 CDN 的媒体请求注入 Referer
     session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
