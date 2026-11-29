@@ -2,12 +2,13 @@
 
 > 版本：v1.0　编写日期：2026-11-29
 > 适用代码基线：`bdb4d9a feat: ship MSP Music-Beta 26.11.28`（v26.11.28）
-> 本文档包含三件互相咬合的事：
+> 本文档包含四件互相咬合的事：
 > 1. **插件系统**（第三部分）——让第三方能扩展音源、歌词、DSP、UI、主题；
 > 2. **渲染层重构**（第二部分）——`index.html` 18397 行的单体文件如何解开，**它不是选修课，而是插件系统的前置条件**；
-> 3. **服务器端**（第四部分，2026-11-29 增补）——输入 IP/域名 + 账户密码登录后远程取曲库、搜歌、听歌，与插件系统共用同一套 provider / bus / 权限契约。
+> 3. **服务器端**（第四部分，2026-11-29 增补）——输入 IP/域名 + 账户密码登录后远程取曲库、搜歌、听歌，与插件系统共用同一套 provider / bus / 权限契约；
+> 4. **安装包自检测与原位更新**（第五部分，2026-11-29 增补）——用户每次双击新安装包时，自动识别“已安装”并在原目录升级，同时保住曲库、账号、插件与服务器连接。
 >
-> 读完本文你应该能回答四个问题：为什么要拆、按什么顺序拆、拆到什么程度就够用、服务器怎么接进来。
+> 读完本文你应该能回答五个问题：为什么要拆、按什么顺序拆、拆到什么程度就够用、服务器怎么接进来、新安装包怎么自动更新而不弄丢数据。
 
 ---
 
@@ -48,13 +49,13 @@
   - [4.17 错误处理与降级](#417-错误处理与降级)
   - [4.18 打包、签名与分发](#418-打包签名与分发)
 - [5. 第四部分：服务器端方案（远程登录与曲库服务）](#5-第四部分服务器端方案远程登录与曲库服务)
-  - [5.1 需求边界与两条红线](#51-需求边界与两条红线)
-  - [5.2 三种部署形态与推荐路线](#52-三种部署形态与推荐路线)
+  - [5.1 需求边界、删除清单与两条红线](#51-需求边界删除清单与两条红线)
+  - [5.2 两种模式，一个服务器](#52-两种模式一个服务器)
   - [5.3 总体架构](#53-总体架构)
   - [5.4 双层身份：MSP 账号与音乐平台账号](#54-双层身份msp-账号与音乐平台账号)
   - [5.5 登录、会话与凭据保管](#55-登录会话与凭据保管)
   - [5.6 HTTP API 与事件契约](#56-http-api-与事件契约)
-  - [5.7 客户端改造：输入 IP/域名并连上服务器](#57-客户端改造输入-ip域名并连上服务器)
+  - [5.7 客户端改造：首次启动二选一](#57-客户端改造首次启动二选一)
   - [5.8 数据模型与迁移](#58-数据模型与迁移)
   - [5.9 安全基线](#59-安全基线)
   - [5.10 部署、域名与运维](#510-部署域名与运维)
@@ -63,8 +64,21 @@
   - [5.12 分期路线与验收](#512-分期路线与验收)
   - [5.13 明确不做的事](#513-明确不做的事)
   - [5.14 当前实现状态](#514-当前实现状态)
-- [6. 第五部分：路线图与工时](#6-第五部分路线图与工时)
-- [7. 第六部分：验收指标](#7-第六部分验收指标)
+- [6. 第五部分：安装包自检测与原位更新](#6-第五部分安装包自检测与原位更新)
+  - [6.1 需求、边界与一条底线](#61-需求边界与一条底线)
+  - [6.2 现状：为什么现在做不到](#62-现状为什么现在做不到)
+  - [6.3 总体设计：安装态记录 + 版本决策 + 原位替换](#63-总体设计安装态记录--版本决策--原位替换)
+  - [6.4 安装态文件格式与存放位置](#64-安装态文件格式与存放位置)
+  - [6.5 NSIS 安装器改造（Windows）](#65-nsis-安装器改造windows)
+  - [6.6 更新执行器与回滚](#66-更新执行器与回滚)
+  - [6.7 数据保全清单](#67-数据保全清单)
+  - [6.8 版本比较与通道策略](#68-版本比较与通道策略)
+  - [6.9 校验、签名与失败处理](#69-校验签名与失败处理)
+  - [6.10 便携版与 Linux 的处理](#610-便携版与-linux-的处理)
+  - [6.11 与服务器 / 插件系统的咬合](#611-与服务器--插件系统的咬合)
+  - [6.12 分期与验收](#612-分期与验收)
+- [7. 第六部分：路线图与工时](#7-第六部分路线图与工时)
+- [8. 第七部分：验收指标](#8-第七部分验收指标)
 - [附录 A：文件清单](#附录-a文件清单)
 - [附录 B：术语表](#附录-b术语表)
 
@@ -1857,7 +1871,7 @@ music.example.com {
 
 合计约 **3–4 周**，可与渲染层重构的 P0–P2 并行（S0/S1 只碰主进程、启动流程与服务，不碰视图内部）；S3 依赖 P3 的视图注册表，S4 依赖 P4 的权限模型定稿。S0 是**删除优先**：先把旧 LAN 清干净，再长出新服务器，避免两套网络栈并存。
 
-**新增里程碑**（接到 §6.2 表后）：**M6** = S1 远程登录可用；**M7** = S2 平台凭据只存服务端；**M8** = S4 可公网部署。
+**对应里程碑**（见 §7.2）：**M6** = S1 远程登录可用；**M7** = S2 平台凭据只存服务端；**M8** = S4 可公网部署；**M9** = U2 新安装包自动原位升级且数据不丢。
 
 ### 5.13 明确不做的事
 
@@ -1885,9 +1899,281 @@ music.example.com {
 
 ---
 
-## 6. 第五部分：路线图与工时
+## 6. 第五部分：安装包自检测与原位更新
 
-### 6.1 三条并行的轨道
+> 本节是 2026-11-29 增补。用户故事：**每次拿到新的安装包，双击安装；安装器自动判断这台设备是否已经装过——装过就在原目录升级，没装过才走首次安装；无论哪种，曲库、账号、主题、插件、服务器连接都不能丢。**
+
+### 6.1 需求、边界与一条底线
+
+**要做到的三件事**
+
+1. 用户不需要选“我以前装过吗”、不需要手动卸载旧版、不需要手动指定路径。
+2. 更新只替换**程序文件**，安装目录保持不变（开始菜单、桌面快捷方式、文件关联都指向同一处）。
+3. 更新失败能自动回到旧版本，用户下次打开还是能听歌。
+
+**一条底线：数据目录与程序目录必须分离。**
+
+本项目目前恰好满足这个前提：程序在 `%LOCALAPPDATA%\Programs\MSPMusic Beta`，数据全在 `%APPDATA%\MSPMusic-Beta`（`music-library.db`、`accounts.json`、`server-profile.json`、`server-session.json`、`meta-cache/`、`backgrounds/`、`tray-prefs.json`）。**更新器永远不许递归删除 `userData`**，也不许把 `deleteAppDataOnUninstall` 打开（当前 `package.json` 已是 `false`，保持）。
+
+**不做的事**
+
+- 不做静默后台自动下载安装（用户明确是“拿到安装包 → 点击安装”触发）。
+- 不做增量包/差量补丁（v1 用整包替换，体积换可靠性）。
+- 不跨大版本自动降级；不把 `msp-server` 的数据当桌面端数据一起搬。
+- 不因为安装失败就清空用户配置——“先坏也不删数据”。
+
+### 6.2 现状：为什么现在做不到
+
+| 现状 | 后果 |
+|---|---|
+| `build/installer.nsh` 只有一行注释（reserved） | NSIS 没有任何自定义安装逻辑 |
+| `package.json` 只有 `oneClick: true`、`perMachine: false`、`runAfterFinish: true` | 重复安装只是“再装一次”，没有版本概念、没有更新分支 |
+| 版本号写死在 `package.json`（`26.11.28`），装完后没有可读的“已装版本”记录 | 安装器无法比较新旧 |
+| 没有“安装态”记录（`installDir` / `installId` / `version` / `channel`） | 无法区分首次安装与升级，也无法审计 |
+| 用户安装的插件若落在程序目录 | 原位替换会被一起覆盖（§6.7 给出迁移方案） |
+
+### 6.3 总体设计：安装态记录 + 版本决策 + 原位替换
+
+```
+用户双击 MSPMusic-Beta-Setup-<新版本>.exe
+        │
+        ▼
+① NSIS customInit：读注册表卸载表的 InstallLocation
+        │
+        ├─ 读不到 → 首次安装：照常装到默认目录，写 install-state.json
+        │
+        └─ 读得到 → 升级模式：把 $INSTDIR 覆盖为原目录，不弹目录选择
+                       │
+                       ▼
+② 读原目录的 install-state.json + 新包 install-manifest.json
+        │
+        ├─ 新版本 <= 已装版本 → 中止并提示“已安装相同或更新版本”
+        └─ 新版本 >  已装版本 → 继续
+                       │
+                       ▼
+③ 校验新包文件哈希 + 校验清单签名（见 §6.9）
+                       │
+                       ▼
+④ 复制新文件到 <installDir>/.msp-update/pending/<version>/
+   写 install-state.json：phase = "staged"
+                       │
+                       ▼
+⑤ 温和关闭正在运行的 MSPMusic（WM_CLOSE → 等待 ≤ 8s → 必要时强制结束并记审计）
+                       │
+                       ▼
+⑥ 原子替换：旧程序文件改名到 .msp-update/backup/<旧版本>/ → pending 文件移入原位
+                       │
+                       ▼
+⑦ 验证（文件哈希 + 冒烟启动）→ 成功删 backup；失败则从 backup 回滚
+                       │
+                       ▼
+⑧ install-state.json：phase = "done"，version = 新版本；按原设置启动应用
+```
+
+**关键取舍**：先把文件暂存在 `.msp-update/pending`，再做“改名 + 移动”而不是逐个覆盖。这样任意一步中断，都能靠 `.msp-update/backup` 整体回滚；不会出现“一半新一半旧”的灰状态。
+
+### 6.4 安装态文件格式与存放位置
+
+**位置**：`<installDir>/install-state.json`（跟程序走，不进 `userData`；备份/回滚时一起处理）。
+额外在 `userData/install-history.json` 追加一条只写日志，供用户在设置页看到“这台设备更新过哪些版本”。
+
+```json
+{
+  "schemaVersion": 1,
+  "installId": "6f1c...e2a4",
+  "installDir": "C:\\Users\\me\\AppData\\Local\\Programs\\MSPMusic Beta",
+  "version": "26.11.28",
+  "channel": "stable",
+  "installedAt": "2026-11-28T09:12:33Z",
+  "updatedAt": "2026-11-29T10:03:11Z",
+  "phase": "done",
+  "lastUpdate": { "from": "26.11.27", "to": "26.11.28", "result": "ok" }
+}
+```
+
+| 字段 | 作用 |
+|---|---|
+| `installId` | 同一台设备的安装实例标识；换机器/换目录会变，用于防止误把别的安装当自己 |
+| `installDir` | 与 NSIS 读到的 `InstallLocation` 交叉校验；不一致时以注册表为准并更新此处 |
+| `version` | 版本决策的唯一依据（与 `install-manifest.json` 的 `version` 比） |
+| `phase` | `done` / `staged` / `swapping` / `rolled_back`，崩溃恢复用 |
+| `channel` | `stable` / `beta`，跨通道安装需要显式确认（§6.8） |
+
+**新包自带清单**：`install-manifest.json` 随 Electron 包一起打进安装包（放应用根目录，并加入 `package.json` 的 `build.files`）：
+
+```json
+{
+  "schemaVersion": 1,
+  "product": "MSPMusic-Beta",
+  "version": "26.12.01",
+  "channel": "stable",
+  "minVersion": "26.11.27",
+  "files": [
+    { "path": "main.js", "sha256": "..." },
+    { "path": "dist/renderer.js", "sha256": "..." },
+    { "path": "dist/app.css", "sha256": "..." }
+  ],
+  "signature": "ed25519:..."
+}
+```
+
+`minVersion` 用于拒绝跨过旧版本的跳跃升级（例如从 26.10 直接上 26.12 可能漏了 DB 迁移）。
+
+### 6.5 NSIS 安装器改造（Windows）
+
+在 `build/installer.nsh` 里用 electron-builder 提供的钩子宏；**不要**改生成的 `installer.nsi`（会被覆盖）。
+
+```nsis
+; build/installer.nsh —— 只写钩子，不写完整安装脚本
+!macro customInit
+  ; ① 读 HKCU 卸载表（perMachine=false 写在这里），拿到上次安装目录
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_GUID}" "InstallLocation"
+  ${If} $0 != ""
+    IfFileExists "$0\install-state.json" 0 noState
+      StrCpy $INSTDIR "$0"          ; 原位：覆盖默认目录，之后所有文件都装回这里
+      StrCpy $MSP_MODE "update"
+      Goto doneDetect
+    noState:
+      ; 目录在但状态文件缺失：按“可疑升级”处理，装到原目录但强制走完整校验
+      StrCpy $INSTDIR "$0"
+      StrCpy $MSP_MODE "recover"
+      Goto doneDetect
+  ${EndIf}
+  StrCpy $MSP_MODE "install"
+  doneDetect:
+!macroend
+
+!macro customInstall
+  ; ② 把 install-manifest.json / install-state.json 一起落盘，交由 JS 更新执行器接管
+  ;    NSIS 只负责“暂存 + 写 phase=staged”，真正的替换交给应用侧（见 §6.6）
+  SetOutPath "$INSTDIR\.msp-update\pending"
+  File /r "install-manifest.json"
+  WriteIniStr "$INSTDIR\install-state.json" "state" "phase" "staged"
+!macroend
+```
+
+注意事项：
+
+- `customInit` 在目录选择之后、真正写文件之前执行，`oneClick` 下没有 UI，正好适合静默改 `$INSTDIR`。
+- 卸载表键名来自 electron-builder 生成的 GUID，实际项目里应从 `build/` 配置或生成日志里取一次并写成常量；**不要猜**。
+- 若以后改成 `perMachine: true`，同一段逻辑要同时读 `HKLM` 分支，并需要管理员权限。
+- 快捷方式 POINTER 不要重建：NSIS 重复写同名快捷方式是幂等的，但 `perMachine` 变化会让开始菜单多一份，需在升级时校验 `APP_NAME` 一致。
+
+### 6.6 更新执行器与回滚
+
+把“替换文件”放在**应用侧**而不是 NSIS 里做，理由：Electron 进程可以自己保存曲库、停掉 mpv、退出前把 `phase` 写清楚；NSIS 在 `customInstall` 阶段做文件替换容易和运行中的 exe 抢锁。
+
+新增 `updater.js`（主进程模块）职责：
+
+| 阶段 | 动作 | 失败处理 |
+|---|---|---|
+| `staged` | 应用启动读到 `phase=staged`，校验 pending 里的清单和哈希 | 校验失败 → 删除 pending，状态回 `done`，照常用旧版启动 |
+| `closing` | 通知渲染层“即将更新”，保存播放进度/曲库；停 mpv；`app.quit()` | 超时 8s 仍无法退出 → 记日志并放弃本次更新 |
+| `swapping` | **由独立的 `updater.exe` 辅助进程**执行：旧文件改名进 `backup/<旧版本>/`，pending 移入原位 | 任一步失败 → 从 backup 逐个移回 |
+| `verifying` | 按 `install-manifest.json` 重算 sha256；跑一次 `--nav-test` 冒烟 | 不通过 → 回滚并写 `rolled_back` |
+| `done` | 删除 backup，写 `install-state.json`，重新启动主程序 | — |
+
+**为什么需要 `updater.exe`**：Windows 不允许覆盖/删除正在运行的 exe。主程序自己改自己是改不动的，必须有一个**没被占用**的独立小进程来做改名和移动。这个辅助进程随包分发、体积极小（可以是 Node 单文件或 Go 小程序），只接受 `--swap <installDir>` 一个参数，不联网、不读用户数据。
+
+**如果不想引入辅助进程（MVP 简化版）**：让 NSIS 在 `customInstall` 里先温和关闭应用（通过 `user32.dll` 的 `FindWindow`/`PostMessage` 发 `WM_CLOSE`，等 8 秒，仍占用则 `taskkill /F` 并写审计），然后由 NSIS 自己做改名替换。代价是强制结束可能丢掉未保存的播放进度。**建议先做这一版，验证流程后再上辅助进程。**
+
+### 6.7 数据保全清单
+
+| 数据 | 位置 | 更新时怎么处理 |
+|---|---|---|
+| 曲库 / 目录配置 | `userData/music-library.db` | **完全不碰**；只在新版 schema 变化时由 `db.js` 自己的迁移处理 |
+| 平台账号 Cookie | `userData/accounts.json` | 不碰；若 §5 服务器模式已启用，则服务端凭据更不碰 |
+| 服务器连接 | `userData/server-profile.json`、`server-session.json` | 不碰；access token 过期由 `server:request` 自动 refresh |
+| 主题 / 背景 / 布局 | `userData` 下各 JSON 与 `backgrounds/` | 不碰；新增主题 token 由 §3 的 `store.js` 迁移兜底 |
+| 元数据缓存 | `userData/meta-cache/` | 可保留；格式变更时按缓存版本键自然失效，不必主动删 |
+| 用户安装的插件 | 目标：`userData/plugins/` | **必须先迁移**：当前设计里 `plugins/` 随包在程序目录，升级会被覆盖。v1 起把用户插件根迁到 `userData/plugins`，程序目录只留内置插件 |
+| 安装态 / 更新日志 | `<installDir>/install-state.json`、`userData/install-history.json` | 前者由更新器改写，后者只追加 |
+| 待更新暂存 / 备份 | `<installDir>/.msp-update/` | 更新成功后删 backup；连续两次失败保留最近一份 backup 供人工恢复 |
+| `msp-server/` | **独立进程，不在 Electron 包里** | 桌面端更新不触碰；服务端升级走 §5.10 的 systemd + tar.gz 流程 |
+
+### 6.8 版本比较与通道策略
+
+版本号是日期式 `YY.MM.DD`，不是标准 semver。统一用一个纯函数比较（放进 `src/lib/version.mjs`，与 §3.5 的纯函数体系一致）：
+
+```js
+export function compareVersion(a, b) {
+  const pa = String(a || '').split('.').map(Number);
+  const pb = String(b || '').split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
+```
+
+决策表：
+
+| 情况 | 动作 |
+|---|---|
+| `新 > 已装` 且 `新 >= minVersion` | 正常升级 |
+| `新 == 已装` | 提示“已是最新”，可选择“修复安装”（覆盖同名文件，不动数据） |
+| `新 < 已装` | 拒绝，提示“安装包比当前版本旧”；除非清单带 `forceDowngrade` 且用户二次确认 |
+| `新 > 已装` 但 `< minVersion` | 拒绝，提示“请先升级到 x.y.z”（防漏迁移） |
+| `channel` 不同（stable ↔ beta） | 拒绝自动切换，提示“跨通道安装请确认会重置到该通道版本” |
+| `install-state.json` 缺失 / 损坏 | 按 `recover`：仍装到原目录，但强制完整校验 + 写新状态文件 |
+
+### 6.9 校验、签名与失败处理
+
+- **完整性**：`install-manifest.json` 列出每个程序文件的 sha256；`staged` 和 `verifying` 各验一次。缺文件/哈希不符 → 不进入替换。
+- **真实性**：清单里的 `signature` 用宿主内置 ed25519 公钥验证（复用 §4.18.2 的规范化 JSON + 签名方案）；安装包本身另有 Authenticode 签名。两者都不通过时宁可不装。
+- **不碰数据**：校验范围严格限制在程序目录，`userData` 路径只用于读 `install-history.json` 追加日志。
+- **中断恢复**：`phase` 是状态机的持久化锚点。下次启动按 `phase` 决定续做、回滚还是忽略：
+  - `staged` → 续做或校验失败后丢弃；
+  - `swapping` → 直接回滚（无法确定改到哪一步）；
+  - `verifying` → 重跑校验；
+  - `rolled_back` → 正常启动旧版，并在设置页显示“上次更新失败，已恢复”。
+- **日志**：`userData/install-history.json` 与 `<installDir>/.msp-update/update.log`，只记版本、时间、阶段、错误码，**不记 Cookie / token / 用户路径以外的敏感信息**。
+
+### 6.10 便携版与 Linux 的处理
+
+| 载体 | 能不能“点击即更新” | 方案 |
+|---|---|---|
+| NSIS `Setup.exe` | **能**，本节主线 | 安装器读注册表 + 原位替换 |
+| `portable.zip` | 不能自动运行内部脚本 | 提供一个 `update.cmd`（随包）让用户在原目录运行：读同目录 `install-state.json` → 解压到 `.msp-update/pending` → 调 `updater.exe --swap`；`userData` 仍不动 |
+| Linux `tar.gz` | 不能“双击安装” | 按 §5.10.1 由 systemd + 部署脚本处理：`systemctl stop` → 备份 `/opt/msp-server` → 解压 → `start` → `/health` 验收；桌面版若出 Linux 包，同理用 deb postinst 读取 `/opt/msp-music/install-state.json` |
+| macOS `.dmg` | 本轮不做 | 如以后支持，用 `Sparkle` 或自定义 `install-state.json` 走同一状态机 |
+
+### 6.11 与服务器 / 插件系统的咬合
+
+- **第 3 部分（渲染层）**：新增 `views/settings-update.js`，在设置页显示当前版本、通道、更新历史、回滚提示；走 P3 视图注册表，不往 `index.html` 塞脚本。
+- **第 4 部分（插件）**：更新前把用户插件从旧程序目录复制到 `userData/plugins`（§6.7）；更新后用 §4.18.2 的签名校验逐个加载，签名失败的插件禁用但不删文件。
+- **第 5 部分（服务器）**：桌面端更新不碰 `msp-server/`；但 `install-manifest.json` 的 `apiVersion` 字段要记录客户端期望的服务器 API 版本，连到不兼容的服务器时提示“请升级服务端”，而不是让播放悄悄失败。
+- **事件总线**：新增 `update:state` 事件（在第 3.6 的六类之外扩展），渲染层用它显示更新进度条；订阅同样包 `try/catch`。
+
+### 6.12 分期与验收
+
+| 阶段 | 工作量 | 内容 | 验收 |
+|---|---|---|---|
+| **U0** | 0.5 天 | `install-manifest.json` + `install-state.json` 读写 + `compareVersion` 纯函数与单测 | 版本号比较覆盖等同/升降级/缺字段 |
+| **U1** | 1 天 | NSIS `customInit` 原位检测 + 首次安装/升级分支 + 拒绝降级 | 双击新包不弹目录选择，装完还在原目录；旧包被拒 |
+| **U2** | 1–2 天 | staging → 温和关闭 → 替换 → 回滚状态机（MVP 用 NSIS 直替） | 杀掉安装器后能回滚；应用运行时升级不丢曲库 |
+| **U3** | 1 天 | `updater.exe` 辅助进程 + 崩溃恢复 + 设置页更新状态 | 强制关闭不再丢进度；`phase=swapping` 中断能恢复 |
+| **U4** | 1 天 | 清单签名、插件迁移、便携版 `update.cmd`、文档 | 篡改清单被拒；用户插件升级后仍在 |
+
+合计约 **4–5 天**。U1 之后就能演示“重复安装自动原位升级”，U2 之后才敢给真实用户用。
+
+**硬性验收清单**
+
+- [ ] 在装有 v1 的机器上双击 v2 安装包 → 安装目录与 v1 **完全相同**，卸载表只有一条记录。
+- [ ] 更新前后 `music-library.db` 的曲数、 favorites、最近播放一致；`accounts.json`、`server-profile.json` 内容一致。
+- [ ] 更新后再打开软件 → 首次启动向导**不再出现**（`msp-onboarded` 保留），仍保持原来的本地/服务器模式。
+- [ ] 双击比当前旧的安装包 → 明确拒绝，且**不改动任何文件**。
+- [ ] 更新过程中强杀安装器 → 下次启动自动回滚到旧版本，能正常播放。
+- [ ] 更新中途断电 → 状态机从 `phase` 恢复到 `rolled_back`，数据完好。
+- [ ] 用户安装的插件升级后仍可用（签名校验通过），内置插件被正确覆盖。
+- [ ] 更新后 `npx electron . --nav-test` 返回 `ALL OK`。
+
+---
+
+## 7. 第六部分：路线图与工时
+
+### 7.1 三条并行的轨道
 
 插件系统和渲染层重构**前两阶段可以并行**，之后必须合流；服务器作为第三条轨道，S0/S1 不碰视图内部，可以同期推进：
 
@@ -1909,7 +2195,7 @@ music.example.com {
 周 7  └─ 轨道 C：S4 TLS/限流/审计/备份（0.5-1 周，与 P4 收尾交错）
 ```
 
-### 6.2 里程碑
+### 7.2 里程碑
 
 | 里程碑 | 内容 | 判定标准 | 累计工期 |
 |---|---|---|---|
@@ -1922,8 +2208,9 @@ music.example.com {
 | **M6** | 服务器远程登录可用（S1） | 输 IP/域名 + 账号密码登录，曲库与 Range 流正常 | 5–6 周 |
 | **M7** | 平台凭据只存服务端（S2） | 扫码/短信导入，重启后可用，日志无 Cookie 明文 | 6–7 周 |
 | **M8** | 服务器可公网部署（S4） | TLS/HSTS、限流、审计、备份恢复全绿 | 7–8 周 |
+| **M9** | 新安装包自动原位升级（U2） | 重复安装不换目录、数据不丢、中断能回滚 | 8–9 周 |
 
-### 6.3 最小 PoC（2 天，建议立刻做）
+### 7.3 最小 PoC（2 天，建议立刻做）
 
 **目标**：验证整条链路，不写一行 UI。
 
@@ -1945,9 +2232,9 @@ npx electron --version
 
 ---
 
-## 7. 第六部分：验收指标
+## 8. 第七部分：验收指标
 
-### 7.1 客观指标
+### 8.1 客观指标
 
 | 指标 | 现状 | M2 | M5 |
 |---|---:|---:|---:|
@@ -1965,7 +2252,7 @@ npx electron --version
 | 客户端 LAN 残留（IPC/文件/UI/键） | `lan-server.js` + 7 IPC + 2 配置 + 1 键 | 0 | 0 |
 | 首次启动模式选择 | 不存在 | 有，默认 local | 可随时切换 |
 
-### 7.2 主观验收（用户视角）
+### 8.2 主观验收（用户视角）
 
 1. **装一个歌词插件**：设置 → 插件 → 拖入 `.mspx` → 看到权限卡片 → 启用 → 播放一首歌 → 歌词来自插件源。
 2. **插件崩溃不拖垮播放器**：杀掉插件进程 → 提示一次 → 音乐继续放。
@@ -1977,7 +2264,7 @@ npx electron --version
 8. **换台设备接着听**：另一台设备登录同账号，收藏/歌单出现；原设备收到 `server:device-added`。
 9. **服务器重启不掉登录**：平台 Cookie 加密保存，重启后在线搜歌仍可用，且用户无需重输密码。
 
-### 7.3 反向验收（防"做完了但其实不行"）
+### 8.3 反向验收（防"做完了但其实不行"）
 
 - [ ] 拔掉网线启动 → 界面样式正常（证明 Tailwind 已本地化）
 - [ ] 断网启用歌词插件 → 明确提示"网络不可用"，不白屏、不卡死
@@ -2012,6 +2299,12 @@ npx electron --version
 
 ```
 build.mjs
+install-manifest.json         随包清单（版本、哈希、签名、minVersion）
+updater.exe / updater/        独立替换辅助进程（Windows）
+build/installer.nsh           NSIS 钩子：原位检测 + staging
+src/lib/version.mjs           日期式版本号比较纯函数
+src/core/update-state.mjs     安装态读写 + 阶段状态机
+src/views/settings-update.js  设置页：版本 / 通道 / 更新历史 / 回滚提示
 src/
   renderer/main.js          入口（bootstrap）
   renderer/styles/app.css
@@ -2060,6 +2353,10 @@ msp-server/                  独立服务器（Node 22.5+，不进 Electron 包�
 | **refresh token 轮换** | 每次刷新签发新 token 并吊销旧 token；旧 token 被重用则吊销整个家族 |
 | **本地模式 / 服务器模式** | 首次启动二选一：前者纯单机、无网络服务；后者只发出向连接到独立 `msp-server` |
 | **`appMode`** | `store.js` 中记录当前模式的键，缺省为 `local`；旧安装没有此键，按本地模式启动 |
+| **安装态 `install-state.json`** | 随程序目录存放的安装实例记录：`installId` / `installDir` / `version` / `phase`，安装器据此判断“首次安装还是升级” |
+| **`install-manifest.json`** | 新安装包自带的清单：版本、最小可升级版本、每个程序文件的 sha256 与 ed25519 签名 |
+| **staging / backup** | `.msp-update/pending` 是新版本暂存区，`.msp-update/backup` 是旧版本备份；更新失败靠它整体回滚 |
+| **`updater.exe`** | 独立辅助进程，专门做“改名 + 移动”的文件替换；绕开 Windows 不能覆盖运行中 exe 的限制 |
 
 ---
 

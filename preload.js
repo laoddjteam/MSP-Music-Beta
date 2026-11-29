@@ -229,4 +229,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   serverLogin: (opts) => ipcRenderer.invoke('server:login', opts),
   serverLogout: () => ipcRenderer.invoke('server:logout'),
   serverRequest: (req) => ipcRenderer.invoke('server:request', req),
+
+  /** ── 插件系统（唯一新增的 IPC：plugin:call；列表/开关走同族通道）── */
+  pluginList: () => ipcRenderer.invoke('plugin:list'),
+  pluginSetEnabled: (id, enabled) => ipcRenderer.invoke('plugin:set-enabled', id, enabled),
+  pluginCall: (id, method, args) => ipcRenderer.invoke('plugin:call', id, method, args),
 });

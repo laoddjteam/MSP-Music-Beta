@@ -34,9 +34,12 @@
       "ui-shell.css",
       "mpv-engine.js",
       "default_cover.png",
-    "db.js",
-    "dist/**"
-  ],
+      "db.js",
+      "plugin-host.js",
+      "plugin-preload.js",
+      "plugins/**",
+      "dist/**"
+    ],
     "extraResources": [
       {
         "from": "bin/mpv",

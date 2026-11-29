@@ -17,6 +17,7 @@ const { spawn, spawnSync } = require('child_process');
 const mmRaw = require('music-metadata');
 const mpvEngine = require('./mpv-engine');
 const libraryDb = require('./db');
+const pluginHost = require('./plugin-host').host;
 
 // 防止登录页（QQ等）检测到自动化环境，须在 app ready 前设置
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
@@ -4162,11 +4163,22 @@ ipcMain.handle('netease-web-login', async () => {
 // ============================================================
 // B站 IPC
 // ============================================================
+/** 插件优先：B 站能力由 com.msp.bilibili 插件提供，失败自动回退到内置实现 */
+async function viaBiliPlugin(method, args, fallback) {
+  try {
+    const r = await pluginHost.call('com.msp.bilibili', method, args);
+    if (r && r.ok) return r.value;
+    throw new Error(r && r.error);
+  } catch (e) {
+    console.warn(`[plugin] ${method} 不可用，使用内置实现:`, e.message);
+    return fallback();
+  }
+}
 ipcMain.handle('bilibili-search', async (_e, keyword) => {
-  return await BilibiliAPI.search(keyword, 15);
+  return viaBiliPlugin('sources.search', { keyword, limit: 15 }, () => BilibiliAPI.search(keyword, 15));
 });
 ipcMain.handle('bilibili-popular', async (_e, opts) => {
-  return await BilibiliAPI.popular(opts || {});
+  return viaBiliPlugin('bilibili.popular', opts || {}, () => BilibiliAPI.popular(opts || {}));
 });
 ipcMain.handle('bilibili-danmaku', async (_e, cid) => {
   return await BilibiliAPI.danmaku(cid);
@@ -4175,7 +4187,9 @@ ipcMain.handle('bilibili-comments', async (_e, bvid) => {
   return await BilibiliAPI.comments(bvid, 20);
 });
 ipcMain.handle('bilibili-video-url', async (_e, bvid) => {
-  return await BilibiliAPI.getVideoUrl(bvid, 64);
+  const v = await viaBiliPlugin('sources.resolveStream', { bvid }, () => BilibiliAPI.getVideoUrl(bvid, 64));
+  if (!v) return BilibiliAPI.getVideoUrl(bvid, 64);
+  return v;
 });
 ipcMain.handle('bilibili-qrcode', async () => {
   return await BilibiliAPI.getLoginQrcode();
@@ -4479,6 +4493,16 @@ if (!gotSingleLock) {
 
   app.whenReady().then(async () => {
     await libraryDb.init(app.getPath('userData'));
+    // 插件系统在曲库就绪后加载；插件失败不影响主程序启动
+    try {
+      pluginHost.init({
+        pluginsDir: path.join(__dirname, 'plugins'),
+        userDataDir: app.getPath('userData'),
+      });
+      console.log('[plugin-host] 已加载插件:', pluginHost.list().map((p) => `${p.id}=${p.status}`).join(', ') || '无');
+    } catch (e) {
+      console.warn('[plugin-host] 初始化失败:', e.message);
+    }
     loadTrayPrefs();
 
     // 旧版 metadata-cache.json → 16 分片迁移（首次运行时执行）
