@@ -3673,8 +3673,22 @@ ipcMain.handle('open-config-file', async () => {
 // IPC 处理
 // ============================================================
 
+/** 扫描并推送进度（preload 的 onScanProgress 之前没有发送方，进度条永远不动） */
+function scanWithProgress(sender, dirPath) {
+  return scanAudioFiles(dirPath, (count) => {
+    if (sender && !sender.isDestroyed()) {
+      sender.send('scan-progress', { phase: 'scanning', current: count, total: 0, text: `已发现 ${count} 个音频文件…` });
+    }
+  });
+}
+function notifyScanDone(sender, count) {
+  if (sender && !sender.isDestroyed()) {
+    sender.send('scan-progress', { phase: 'done', current: count, total: count });
+  }
+}
+
 /** 选择文件夹 → 扫描音频文件 → 返回文件列表 */
-ipcMain.handle('select-folder', async () => {
+ipcMain.handle('select-folder', async (event) => {
   console.log('[IPC] 开始选择文件夹');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
@@ -3686,7 +3700,8 @@ ipcMain.handle('select-folder', async () => {
   }
   const dirPath = result.filePaths[0];
   console.log(`[IPC] 扫描目录: ${dirPath}`);
-  const files = await scanAudioFiles(dirPath);
+  const files = await scanWithProgress(event.sender, dirPath);
+  notifyScanDone(event.sender, files.length);
   console.log(`[IPC] 扫描到 ${files.length} 个曲目（含 CUE 分轨）`);
   // 返回基础信息，普通曲目元数据后续逐个请求；CUE 虚拟轨已自带标题/艺术家/专辑
   return { canceled: false, dirPath, files };
@@ -3699,7 +3714,8 @@ ipcMain.handle('scan-folder', async (event, dirPath) => {
   }
   try {
     console.log(`[IPC] 重新扫描目录: ${dirPath}`);
-    const files = await scanAudioFiles(dirPath);
+    const files = await scanWithProgress(event.sender, dirPath);
+    notifyScanDone(event.sender, files.length);
     console.log(`[IPC] 扫描到 ${files.length} 个曲目（含 CUE 分轨）`);
     // 大规模曲库：在返回前通知前端，便于显示进度提示
     if (files.length > 500 && event.sender && !event.sender.isDestroyed()) {

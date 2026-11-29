@@ -8629,8 +8629,9 @@ import { scoreMvResults } from '../lib/match.mjs';
 
     // 键盘快捷键
     document.addEventListener('keydown', (e) => {
-      // 新手引导显示时屏蔽全部全局快捷键
+      // 任一引导显示时屏蔽全部全局快捷键
       if ($('onboarding') && $('onboarding').classList.contains('show')) return;
+      if ($('ws-root') && !$('ws-root').hidden) return;
       if (e.code === 'Escape' && closeModal.classList.contains('show')) { hideCloseModal(); return; }
       if (e.target.tagName === 'INPUT') return;
       switch (e.code) {
@@ -9221,7 +9222,11 @@ import { scoreMvResults } from '../lib/match.mjs';
       obGo(0);
       onboarding.classList.add('show');
     }
-    try { if (store.getItem(ONBOARDED_KEY) !== '1') startOnboarding(); } catch (e) { /* 忽略 */ }
+    // 新启动向导（本地/服务器二选一）会决定何时进入这套五步设置，避免两套装向导同时弹出
+    window.MSP_START_ONBOARDING = startOnboarding;
+    if (!$('ws-root')) {
+      try { if (store.getItem(ONBOARDED_KEY) !== '1') startOnboarding(); } catch (e) { /* 忽略 */ }
+    }
 
     // ═══════════════════════════════════════════════════════════════
     // 播放器布局：底部经典栏 ⇆ 右侧停靠列
@@ -10205,7 +10210,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     host.registerCommand('player.next', () => playNext());
     host.registerCommand('player.prev', () => playPrev());
     host.registerCommand('player.seek', (rel) => seekRelative(rel));
-    host.registerCommand('library.scan', () => window.electronAPI.scanLibrary && window.electronAPI.scanLibrary());
+    host.registerCommand('library.scan', () => refreshLibrary());
     player.bind({
       play: () => { if (!isPlaying) togglePlay(); },
       pause: () => { if (isPlaying) togglePlay(); },
@@ -10250,17 +10255,19 @@ import { scoreMvResults } from '../lib/match.mjs';
   'use strict';
   var api = window.electronAPI || {};
   var $ = function (id) { return document.getElementById(id); };
-  var root = $('ob-root'), titleEl = $('ob-title'), subEl = $('ob-subtitle');
-  var steps = { mode: $('ob-step-mode'), login: $('ob-step-login'), library: $('ob-step-library') };
-  var form = $('ob-form'), errorEl = $('ob-error');
-  var addressEl = $('ob-address'), accountEl = $('ob-account'), passwordEl = $('ob-password');
-  var statusEl = $('ob-status'), tracksEl = $('ob-tracks'), audio = $('ob-audio');
+  var root = $('ws-root'), titleEl = $('ws-title'), subEl = $('ws-subtitle');
+  var steps = { mode: $('ws-step-mode'), login: $('ws-step-login'), library: $('ws-step-library') };
+  var form = $('ws-form'), errorEl = $('ws-error');
+  var addressEl = $('ws-address'), accountEl = $('ws-account'), passwordEl = $('ws-password');
+  var statusEl = $('ws-status'), tracksEl = $('ws-tracks'), audio = $('ws-audio');
   var serverAddress = '';
   var ICON_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
   var ICON_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 3l18 18"/><path d="M6.4 7.1A17.4 17.4 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/></svg>';
 
   function showStep(name) {
-    Object.keys(steps).forEach(function (k) { steps[k].classList.toggle('is-active', k === name); });
+    Object.keys(steps).forEach(function (k) {
+      if (steps[k]) steps[k].classList.toggle('is-active', k === name);
+    });
   }
   function setHead(title, sub) {
     titleEl.textContent = title;
@@ -10276,41 +10283,50 @@ import { scoreMvResults } from '../lib/match.mjs';
   }
   function clearError() { errorEl.textContent = ''; statusEl.textContent = ''; root.classList.remove('has-error'); }
   function syncFloat(input) {
-    var field = input.closest('.ob-field');
+    var field = input.closest('.ws-field');
     if (field) field.classList.toggle('has-value', input.value.length > 0);
   }
   [addressEl, accountEl, passwordEl].forEach(function (input) {
     input.addEventListener('input', function () { clearError(); syncFloat(input); });
     syncFloat(input);
   });
-  $('ob-peek').innerHTML = ICON_EYE;
-  $('ob-peek').addEventListener('click', function () {
+  var peekEl = $('ws-peek');
+  peekEl.innerHTML = ICON_EYE;
+  peekEl.addEventListener('click', function () {
     var show = passwordEl.type === 'password';
     passwordEl.type = show ? 'text' : 'password';
-    $('ob-peek').innerHTML = show ? ICON_EYE_OFF : ICON_EYE;
+    peekEl.innerHTML = show ? ICON_EYE_OFF : ICON_EYE;
     passwordEl.focus();
   });
 
-  $('ob-local').addEventListener('click', async function () {
-    if (api.serverSetMode) await api.serverSetMode('local');
+  // 本地模式：若老引导尚未完成，接着走原来的五步设置；否则直接回播放器
+  function maybeStartLegacyOnboarding() {
+    try {
+      if (window.MSP_START_ONBOARDING && store.getItem('msp-onboarded') !== '1') {
+        window.MSP_START_ONBOARDING();
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+  function chooseLocal() {
+    if (api.serverSetMode) api.serverSetMode('local');
     root.hidden = true;
-  });
-  $('ob-server').addEventListener('click', function () {
+    maybeStartLegacyOnboarding();
+  }
+
+  $('ws-local').addEventListener('click', chooseLocal);
+  $('ws-server').addEventListener('click', function () {
     clearError();
     setHead('连接服务器', '输入你的音乐服务器地址与账号。');
     showStep('login');
     addressEl.focus();
   });
-  $('ob-back').addEventListener('click', function () {
+  $('ws-back').addEventListener('click', function () {
     clearError();
     setHead('选择使用方式', '第一次启动，决定这台设备怎么听歌。');
     showStep('mode');
   });
-  $('ob-enter-local').addEventListener('click', async function () {
-    if (api.serverSetMode) await api.serverSetMode('local');
-    root.hidden = true;
-  });
-  $('ob-logout').addEventListener('click', async function () {
+  $('ws-enter-local').addEventListener('click', chooseLocal);
+  $('ws-logout').addEventListener('click', async function () {
     if (api.serverLogout) await api.serverLogout();
     audio.removeAttribute('src');
     tracksEl.textContent = '';
@@ -10328,7 +10344,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     tracks.forEach(function (t) {
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'ob-track';
+      btn.className = 'ws-track';
       var b = document.createElement('b');
       b.textContent = t.title || '未命名';
       var s = document.createElement('span');
@@ -10354,6 +10370,8 @@ import { scoreMvResults } from '../lib/match.mjs';
     if (r.status !== 200 || !r.data || !r.data.tracks) {
       return fail((r.data && r.data.error && r.data.error.message) || '读取曲库失败');
     }
+    // 已选择服务器模式，老引导不应在下次启动时再弹出
+    try { store.setItem('msp-onboarded', '1'); } catch (e) {}
     renderTracks(r.data.tracks);
   }
 
@@ -10378,7 +10396,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       try { profile = await api.serverGetProfile() || profile; } catch (e) {}
     }
     if (!profile.mode) { root.hidden = false; showStep('mode'); return; }
-    if (profile.mode === 'local') { root.hidden = true; return; }
+    if (profile.mode === 'local') { root.hidden = true; maybeStartLegacyOnboarding(); return; }
     root.hidden = false;
     addressEl.value = profile.address || '';
     accountEl.value = profile.account || '';

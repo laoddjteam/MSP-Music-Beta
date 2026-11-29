@@ -53,6 +53,12 @@
       /* 语义别名：次级/三级文字（历史/统计/回声模块大量使用） */
       --text-secondary: #6B6A68;
       --text-tertiary: #9C9A97;
+      /* 语义别名：部分历史样式仍在引用旧变量名，统一指向当前主题变量（深色下自动跟随） */
+      --text-primary: var(--text);
+      --border-color: var(--border);
+      --bg-elevated: var(--surface);
+      --bg-hover: var(--surface-2);
+      --bg-primary: var(--accent);
       /* 强调色：低饱和靛蓝（替代旧的高饱和蓝/蓝紫渐变） */
       --accent: #C07830;
       --accent-rgb: 192, 120, 48;
@@ -3995,6 +4001,125 @@
     }
     .ob-done-check svg { width: 40px; height: 40px; }
     @keyframes obCheckPop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+    /* ── 首次启动：本地 / 服务器二选一（独立命名空间，避免与老 .ob-* 引导冲突） ── */
+    #ws-root {
+      position: fixed; inset: 0; z-index: 200;
+      display: flex; align-items: center; justify-content: center;
+      padding: 24px; box-sizing: border-box; overflow: auto;
+      background: radial-gradient(circle at 18% 12%, rgba(var(--accent-rgb), 0.18), transparent 45%),
+                  radial-gradient(circle at 85% 88%, rgba(var(--accent-rgb), 0.12), transparent 42%),
+                  var(--bg);
+    }
+    #ws-root[hidden] { display: none !important; }
+    .ws-card {
+      width: 100%; max-width: 520px; box-sizing: border-box;
+      background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 22px;
+      padding: 34px 36px 30px;
+      box-shadow: 0 30px 80px rgba(0,0,0,0.28);
+    }
+    .ws-head { display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 28px; }
+    .ws-mark {
+      width: 52px; height: 52px; border-radius: 16px; margin-bottom: 16px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+      color: var(--accent-contrast);
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 10px 24px rgba(var(--accent-rgb), 0.32);
+    }
+    .ws-mark svg { width: 28px; height: 28px; }
+    #ws-title { font-size: 22px; font-weight: 800; color: var(--text); margin: 0 0 6px; letter-spacing: -0.01em; }
+    #ws-subtitle { font-size: 13.5px; line-height: 1.6; color: var(--text-3); margin: 0; }
+    .ws-step { display: none; }
+    .ws-step.is-active { display: flex; flex-direction: column; gap: 14px; animation: wsStepIn 0.24s var(--ease-apple) both; }
+    @keyframes wsStepIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    .ws-choice {
+      display: flex; align-items: center; gap: 16px; width: 100%;
+      text-align: left; padding: 18px; border: 1.5px solid var(--border);
+      border-radius: 14px; background: var(--surface-2); color: var(--text);
+      font-family: inherit; cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.15s;
+    }
+    .ws-choice:hover { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
+    .ws-ico {
+      flex: none; width: 42px; height: 42px; border-radius: 12px;
+      background: var(--accent-soft); color: var(--accent);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .ws-ico svg { width: 22px; height: 22px; }
+    .ws-choice-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .ws-choice-text b { font-size: 15px; font-weight: 700; color: var(--text); }
+    .ws-choice-text span { font-size: 12.5px; line-height: 1.5; color: var(--text-3); }
+    .ws-field { position: relative; margin-bottom: 4px; }
+    .ws-field input {
+      width: 100%; box-sizing: border-box; height: 54px;
+      padding: 20px 14px 8px; border: 1.5px solid var(--border);
+      border-radius: 11px; background: var(--surface-2); color: var(--text);
+      font-family: inherit; font-size: 14px; outline: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .ws-field input:focus { border-color: var(--accent); background: var(--surface); }
+    .ws-field label {
+      position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
+      font-size: 14px; color: var(--text-3); pointer-events: none;
+      transition: top 0.16s ease, transform 0.16s ease, font-size 0.16s ease, color 0.16s ease;
+    }
+    .ws-field.has-value label, .ws-field input:focus + label {
+      top: 11px; transform: none; font-size: 11px; color: var(--accent);
+    }
+    .ws-field.password input { padding-right: 48px; }
+    .ws-peek {
+      position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+      width: 30px; height: 30px; border: none; background: none;
+      color: var(--text-3); cursor: pointer; border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .ws-peek:hover { color: var(--text); background: var(--surface-3); }
+    .ws-peek svg { width: 18px; height: 18px; }
+    .ws-error { margin: 0; min-height: 16px; font-size: 12.5px; color: #dc2626; }
+    body[data-theme="dark"] .ws-error { color: #f87171; }
+    #ws-root.has-error .ws-card { animation: wsShake 0.42s ease; }
+    @keyframes wsShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-8px); }
+      40% { transform: translateX(7px); }
+      60% { transform: translateX(-5px); }
+      80% { transform: translateX(3px); }
+    }
+    .ws-btn {
+      width: 100%; padding: 13px 20px; border-radius: 12px;
+      font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+      border: 1.5px solid var(--border); background: var(--surface-2); color: var(--text-2);
+      transition: filter 0.15s, transform 0.15s, box-shadow 0.15s;
+    }
+    .ws-btn-primary {
+      border: none; color: var(--accent-contrast);
+      background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+      box-shadow: 0 10px 24px rgba(var(--accent-rgb), 0.28);
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    }
+    .ws-btn-primary:hover { filter: brightness(1.06); transform: translateY(-1px); }
+    .ws-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .ws-link {
+      align-self: center; border: none; background: none;
+      color: var(--text-3); font-family: inherit; font-size: 12.5px;
+      cursor: pointer; padding: 6px 8px;
+    }
+    .ws-link:hover { color: var(--accent); }
+    .ws-status { font-size: 13px; color: var(--text-2); line-height: 1.6; }
+    .ws-tracks { max-height: 280px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+    .ws-track {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+      width: 100%; text-align: left; padding: 10px 12px;
+      border: 1px solid var(--border); border-radius: 10px;
+      background: var(--surface-2); color: var(--text); font-family: inherit; cursor: pointer;
+    }
+    .ws-track:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .ws-track b { font-size: 13px; font-weight: 600; color: var(--text); }
+    .ws-track span { font-size: 11.5px; color: var(--text-3); }
+    .ws-audio { width: 100%; height: 36px; }
+    body[data-theme="dark"] .ws-card { box-shadow: 0 30px 80px rgba(0,0,0,0.55); }
+    @media (max-width: 560px) { .ws-card { padding: 26px 20px 22px; } }
 
     /* ── 全屏歌词翻译 ── */
     .lyric-translation {

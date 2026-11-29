@@ -11,52 +11,52 @@
 </head>
 <body>
 
-<div id="ob-root" class="ob-root" hidden>
-  <div class="ob-card">
-    <div class="ob-head">
-      <div class="ob-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6c.65 4.35 3.05 6.75 7.4 7.4-4.35.65-6.75 3.05-7.4 7.4-.65-4.35-3.05-6.75-7.4-7.4 4.35-.65 6.75-3.05 7.4-7.4Z"/></svg></div>
-      <h1 id="ob-title">选择使用方式</h1>
-      <p id="ob-subtitle">第一次启动，决定这台设备怎么听歌。</p>
+<div id="ws-root" class="ws-root" hidden>
+  <div class="ws-card">
+    <div class="ws-head">
+      <div class="ws-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6c.65 4.35 3.05 6.75 7.4 7.4-4.35.65-6.75 3.05-7.4 7.4-.65-4.35-3.05-6.75-7.4-7.4 4.35-.65 6.75-3.05 7.4-7.4Z"/></svg></div>
+      <h1 id="ws-title">选择使用方式</h1>
+      <p id="ws-subtitle">第一次启动，决定这台设备怎么听歌。</p>
     </div>
 
-    <section class="ob-step is-active" id="ob-step-mode">
-      <button class="ob-choice" id="ob-local" type="button">
-        <span class="ob-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18h16M6 18V8l6-4 6 4v10"/><path d="M10 18v-5h4v5"/></svg></span>
-        <span><b>本地使用</b><span>扫描这台电脑的音乐，完全离线，不连接任何服务器。</span></span>
+    <section class="ws-step is-active" id="ws-step-mode">
+      <button class="ws-choice" id="ws-local" type="button">
+        <span class="ws-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18h16M6 18V8l6-4 6 4v10"/><path d="M10 18v-5h4v5"/></svg></span>
+        <span class="ws-choice-text"><b>本地使用</b><span>扫描这台电脑的音乐，完全离线，不连接任何服务器。</span></span>
       </button>
-      <button class="ob-choice" id="ob-server" type="button">
-        <span class="ob-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></span>
-        <span><b>连接服务器</b><span>输入 IP/域名与账号密码，使用自己的音乐服务器曲库。</span></span>
+      <button class="ws-choice" id="ws-server" type="button">
+        <span class="ws-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></span>
+        <span class="ws-choice-text"><b>连接服务器</b><span>输入 IP/域名与账号密码，使用自己的音乐服务器曲库。</span></span>
       </button>
     </section>
 
-    <section class="ob-step" id="ob-step-login">
-      <form id="ob-form" novalidate>
-        <div class="ob-field" id="ob-address-field">
-          <input id="ob-address" type="text" placeholder=" " autocomplete="url" required>
-          <label for="ob-address"><span>服</span><span>务</span><span>器</span><span>地</span><span>址</span></label>
+    <section class="ws-step" id="ws-step-login">
+      <form id="ws-form" novalidate>
+        <div class="ws-field" id="ws-address-field">
+          <input id="ws-address" type="text" placeholder=" " autocomplete="url" required>
+          <label for="ws-address">服务器地址</label>
         </div>
-        <div class="ob-field" id="ob-account-field">
-          <input id="ob-account" type="text" placeholder=" " autocomplete="username" required>
-          <label for="ob-account"><span>账</span><span>号</span></label>
+        <div class="ws-field" id="ws-account-field">
+          <input id="ws-account" type="text" placeholder=" " autocomplete="username" required>
+          <label for="ws-account">账号</label>
         </div>
-        <div class="ob-field password" id="ob-password-field">
-          <input id="ob-password" type="password" placeholder=" " autocomplete="current-password" required>
-          <label for="ob-password"><span>密</span><span>码</span></label>
-          <button class="ob-peek" id="ob-peek" type="button" aria-label="显示密码"></button>
+        <div class="ws-field password" id="ws-password-field">
+          <input id="ws-password" type="password" placeholder=" " autocomplete="current-password" required>
+          <label for="ws-password">密码</label>
+          <button class="ws-peek" id="ws-peek" type="button" aria-label="显示密码"></button>
         </div>
-        <p class="ob-error" id="ob-error"></p>
-        <button class="ob-btn" type="submit">连接并登录 <span aria-hidden="true">→</span></button>
+        <p class="ws-error" id="ws-error"></p>
+        <button class="ws-btn ws-btn-primary" type="submit">连接并登录 <span aria-hidden="true">→</span></button>
       </form>
-      <button class="ob-link" id="ob-back" type="button">返回上一步</button>
+      <button class="ws-link" id="ws-back" type="button">返回上一步</button>
     </section>
 
-    <section class="ob-step" id="ob-step-library">
-      <div class="ob-status" id="ob-status">正在读取服务器曲库…</div>
-      <div class="ob-tracks" id="ob-tracks"></div>
-      <audio class="ob-audio" id="ob-audio" controls></audio>
-      <button class="ob-btn" id="ob-enter-local" type="button">进入本地音乐库</button>
-      <button class="ob-link" id="ob-logout" type="button">断开服务器</button>
+    <section class="ws-step" id="ws-step-library">
+      <div class="ws-status" id="ws-status">正在读取服务器曲库…</div>
+      <div class="ws-tracks" id="ws-tracks"></div>
+      <audio class="ws-audio" id="ws-audio" controls></audio>
+      <button class="ws-btn ws-btn-primary" id="ws-enter-local" type="button">进入本地音乐库</button>
+      <button class="ws-link" id="ws-logout" type="button">断开服务器</button>
     </section>
   </div>
 </div>

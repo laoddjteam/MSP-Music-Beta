@@ -435,7 +435,7 @@
     biliView: "bili-view",
     playerView: "player-view",
     favoritesView: "favorites-view",
-    onboarding: "ob-root"
+    onboarding: "ws-root"
   });
   var $ = (id) => document.getElementById(id);
   function assertDom(ids = Object.values(DOM_IDS)) {
@@ -8847,6 +8847,7 @@
     }, { passive: true });
     document.addEventListener("keydown", (e) => {
       if ($2("onboarding") && $2("onboarding").classList.contains("show")) return;
+      if ($2("ws-root") && !$2("ws-root").hidden) return;
       if (e.code === "Escape" && closeModal.classList.contains("show")) {
         hideCloseModal();
         return;
@@ -9442,9 +9443,12 @@
       obGo(0);
       onboarding.classList.add("show");
     }
-    try {
-      if (store.getItem(ONBOARDED_KEY) !== "1") startOnboarding();
-    } catch (e) {
+    window.MSP_START_ONBOARDING = startOnboarding;
+    if (!$2("ws-root")) {
+      try {
+        if (store.getItem(ONBOARDED_KEY) !== "1") startOnboarding();
+      } catch (e) {
+      }
     }
     const PLAYER_LAYOUT_KEY = "msp-player-layout";
     const layoutBottomBtn = $2("layout-bottom");
@@ -10444,7 +10448,7 @@
     host.registerCommand("player.next", () => playNext());
     host.registerCommand("player.prev", () => playPrev());
     host.registerCommand("player.seek", (rel) => seekRelative(rel));
-    host.registerCommand("library.scan", () => window.electronAPI.scanLibrary && window.electronAPI.scanLibrary());
+    host.registerCommand("library.scan", () => refreshLibrary());
     player.bind({
       play: () => {
         if (!isPlaying) togglePlay();
@@ -10486,17 +10490,17 @@
     var $2 = function(id) {
       return document.getElementById(id);
     };
-    var root = $2("ob-root"), titleEl = $2("ob-title"), subEl = $2("ob-subtitle");
-    var steps = { mode: $2("ob-step-mode"), login: $2("ob-step-login"), library: $2("ob-step-library") };
-    var form = $2("ob-form"), errorEl = $2("ob-error");
-    var addressEl = $2("ob-address"), accountEl = $2("ob-account"), passwordEl = $2("ob-password");
-    var statusEl = $2("ob-status"), tracksEl = $2("ob-tracks"), audio = $2("ob-audio");
+    var root = $2("ws-root"), titleEl = $2("ws-title"), subEl = $2("ws-subtitle");
+    var steps = { mode: $2("ws-step-mode"), login: $2("ws-step-login"), library: $2("ws-step-library") };
+    var form = $2("ws-form"), errorEl = $2("ws-error");
+    var addressEl = $2("ws-address"), accountEl = $2("ws-account"), passwordEl = $2("ws-password");
+    var statusEl = $2("ws-status"), tracksEl = $2("ws-tracks"), audio = $2("ws-audio");
     var serverAddress = "";
     var ICON_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
     var ICON_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 3l18 18"/><path d="M6.4 7.1A17.4 17.4 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.6"/></svg>';
     function showStep(name) {
       Object.keys(steps).forEach(function(k) {
-        steps[k].classList.toggle("is-active", k === name);
+        if (steps[k]) steps[k].classList.toggle("is-active", k === name);
       });
     }
     function setHead(title, sub) {
@@ -10519,7 +10523,7 @@
       root.classList.remove("has-error");
     }
     function syncFloat(input) {
-      var field = input.closest(".ob-field");
+      var field = input.closest(".ws-field");
       if (field) field.classList.toggle("has-value", input.value.length > 0);
     }
     [addressEl, accountEl, passwordEl].forEach(function(input) {
@@ -10529,33 +10533,41 @@
       });
       syncFloat(input);
     });
-    $2("ob-peek").innerHTML = ICON_EYE;
-    $2("ob-peek").addEventListener("click", function() {
+    var peekEl = $2("ws-peek");
+    peekEl.innerHTML = ICON_EYE;
+    peekEl.addEventListener("click", function() {
       var show = passwordEl.type === "password";
       passwordEl.type = show ? "text" : "password";
-      $2("ob-peek").innerHTML = show ? ICON_EYE_OFF : ICON_EYE;
+      peekEl.innerHTML = show ? ICON_EYE_OFF : ICON_EYE;
       passwordEl.focus();
     });
-    $2("ob-local").addEventListener("click", async function() {
-      if (api.serverSetMode) await api.serverSetMode("local");
+    function maybeStartLegacyOnboarding() {
+      try {
+        if (window.MSP_START_ONBOARDING && store.getItem("msp-onboarded") !== "1") {
+          window.MSP_START_ONBOARDING();
+        }
+      } catch (e) {
+      }
+    }
+    function chooseLocal() {
+      if (api.serverSetMode) api.serverSetMode("local");
       root.hidden = true;
-    });
-    $2("ob-server").addEventListener("click", function() {
+      maybeStartLegacyOnboarding();
+    }
+    $2("ws-local").addEventListener("click", chooseLocal);
+    $2("ws-server").addEventListener("click", function() {
       clearError();
       setHead("\u8FDE\u63A5\u670D\u52A1\u5668", "\u8F93\u5165\u4F60\u7684\u97F3\u4E50\u670D\u52A1\u5668\u5730\u5740\u4E0E\u8D26\u53F7\u3002");
       showStep("login");
       addressEl.focus();
     });
-    $2("ob-back").addEventListener("click", function() {
+    $2("ws-back").addEventListener("click", function() {
       clearError();
       setHead("\u9009\u62E9\u4F7F\u7528\u65B9\u5F0F", "\u7B2C\u4E00\u6B21\u542F\u52A8\uFF0C\u51B3\u5B9A\u8FD9\u53F0\u8BBE\u5907\u600E\u4E48\u542C\u6B4C\u3002");
       showStep("mode");
     });
-    $2("ob-enter-local").addEventListener("click", async function() {
-      if (api.serverSetMode) await api.serverSetMode("local");
-      root.hidden = true;
-    });
-    $2("ob-logout").addEventListener("click", async function() {
+    $2("ws-enter-local").addEventListener("click", chooseLocal);
+    $2("ws-logout").addEventListener("click", async function() {
       if (api.serverLogout) await api.serverLogout();
       audio.removeAttribute("src");
       tracksEl.textContent = "";
@@ -10572,7 +10584,7 @@
       tracks.forEach(function(t) {
         var btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "ob-track";
+        btn.className = "ws-track";
         var b = document.createElement("b");
         b.textContent = t.title || "\u672A\u547D\u540D";
         var s = document.createElement("span");
@@ -10599,6 +10611,10 @@
       var r = await api.serverRequest({ path: "/api/v1/library/tracks?limit=200" });
       if (r.status !== 200 || !r.data || !r.data.tracks) {
         return fail(r.data && r.data.error && r.data.error.message || "\u8BFB\u53D6\u66F2\u5E93\u5931\u8D25");
+      }
+      try {
+        store.setItem("msp-onboarded", "1");
+      } catch (e) {
       }
       renderTracks(r.data.tracks);
     }
@@ -10631,6 +10647,7 @@
       }
       if (profile.mode === "local") {
         root.hidden = true;
+        maybeStartLegacyOnboarding();
         return;
       }
       root.hidden = false;

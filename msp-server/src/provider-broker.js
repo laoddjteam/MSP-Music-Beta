@@ -146,8 +146,9 @@ async function qqLyrics(id) {
     source: 'qq',
     lyric: String(data.lyric || ''),
     trans: String(data.trans || ''),
-    syncedLyrics: data.lyric ? decodeBase64(data.lyric) || data.lyric : null,
-    translationLyrics: data.trans ? decodeBase64(data.trans) || data.trans : null,
+    // nobase64=1 时上游返回明文；旧版 base64 解码会误伤纯英文歌词，直接用明文
+    syncedLyrics: data.lyric || null,
+    translationLyrics: data.trans || null,
   };
 }
 

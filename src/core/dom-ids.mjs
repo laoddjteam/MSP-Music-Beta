@@ -14,7 +14,7 @@ export const DOM_IDS = Object.freeze({
   biliView: 'bili-view',
   playerView: 'player-view',
   favoritesView: 'favorites-view',
-  onboarding: 'ob-root',
+  onboarding: 'ws-root',
 });
 
 export const $ = (id) => document.getElementById(id);
