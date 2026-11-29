@@ -4,9 +4,14 @@ index.ui-shell-backup.html
 bin/
 !msp-server/bin/
 release-new/
+release-build/
+release-exe*/
+release-final/
+release-ship/
 msp-server/data/
 msp-server/.smoke/
 msp-server/.smoke*/
 .electron-test/
 .workbuddy/
 .plugin-keys/
+*.blockmap
