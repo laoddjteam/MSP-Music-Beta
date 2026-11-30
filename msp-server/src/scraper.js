@@ -78,11 +78,16 @@ async function scrapeOne(track, cfg) {
     } catch { /* ignore */ }
   }
   if (cfg.lyrics) {
-    try {
-      const lr = await broker.lyrics(best.provider, String(row.id || ''));
-      let text = lr && (lr.syncedLyrics || lr.lyrics || lr.plainLyrics);
-      if (text) { fs.writeFileSync(base + '.lrc', String(text), 'utf8'); lyric = true; }
-    } catch { /* ignore */ }
+    // 本地歌词优先，永久保存在本地
+    const local = require('./lyrics');
+    lyric = local.apply(track);
+    if (!lyric) {
+      try {
+        const lr = await broker.lyrics(best.provider, String(row.id || ''));
+        const text = lr && (lr.syncedLyrics || lr.lyrics || lr.plainLyrics);
+        if (text) { fs.writeFileSync(base + '.lrc', String(text), 'utf8'); lyric = true; }
+      } catch { /* ignore */ }
+    }
   }
   return { ok: true, provider: best.provider, score: best.score, cover, lyric, title: update.title, artist: update.artist };
 }

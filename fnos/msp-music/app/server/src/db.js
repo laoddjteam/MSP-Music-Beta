@@ -88,7 +88,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_email_codes_exp ON email_codes(expires_at);
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS lyric_index (
+  track_key TEXT NOT NULL,
+  lrc_path TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  artist TEXT NOT NULL DEFAULT '',
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (track_key, lrc_path)
+);
+CREATE INDEX IF NOT EXISTS idx_lyric_index_title ON lyric_index(title);
+PRAGMA user_version = 3;
 `;
 
 function init(cfg) {
@@ -104,6 +113,12 @@ function init(cfg) {
     if (!cols.includes('email')) db.exec('ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ""');
     if (!cols.includes('email_verified')) db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0');
     db.exec('PRAGMA user_version = 2');
+  }
+  if (version < 3) {
+    const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+    if (!cols.includes('banned')) db.exec('ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('banned_at')) db.exec('ALTER TABLE users ADD COLUMN banned_at INTEGER');
+    db.exec('PRAGMA user_version = 3');
   }
   return db;
 }
@@ -152,6 +167,26 @@ function hasColumn(table, column) {
   return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
 }
 
+// ── 本地歌词索引 ──
+function addLyricIndex(trackKey, lrcPath, title, artist) {
+  db.prepare(`INSERT INTO lyric_index (track_key, lrc_path, title, artist, imported_at)
+              VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(track_key, lrc_path) DO UPDATE SET title = excluded.title, artist = excluded.artist`)
+    .run(String(trackKey), String(lrcPath), String(title || ''), String(artist || ''), now());
+}
+function findLyricByTitle(title, artist) {
+  return db.prepare(`SELECT lrc_path FROM lyric_index
+                     WHERE title = ? COLLATE NOCASE OR (artist != '' AND artist = ? COLLATE NOCASE)
+                     ORDER BY imported_at DESC LIMIT 1`)
+    .get(String(title || ''), String(artist || '')) || null;
+}
+function findLyricByTrack(trackKey) {
+  return db.prepare('SELECT lrc_path FROM lyric_index WHERE track_key = ? LIMIT 1').get(String(trackKey)) || null;
+}
+function countLyrics() {
+  return Number(db.prepare('SELECT COUNT(*) AS n FROM lyric_index').get().n);
+}
+
 function close() {
   if (db) { db.close(); db = null; }
 }
@@ -178,8 +213,16 @@ function findUserById(id) {
 }
 
 function listUsers() {
-  return db.prepare(`SELECT id, account, display_name, role, email, email_verified, created_at
+  return db.prepare(`SELECT id, account, display_name, role, email, email_verified, banned, banned_at, created_at
                      FROM users ORDER BY created_at`).all();
+}
+function setUserBanned(userId, banned) {
+  db.prepare('UPDATE users SET banned = ?, banned_at = ? WHERE id = ?')
+    .run(banned ? 1 : 0, banned ? now() : null, String(userId));
+}
+function isBanned(userId) {
+  const r = db.prepare('SELECT banned FROM users WHERE id = ?').get(String(userId));
+  return !!(r && r.banned);
 }
 function deleteUser(userId) {
   db.exec('BEGIN');
@@ -396,6 +439,7 @@ module.exports = {
   getSetting, setSetting, listSettings, findUserByEmail, setUserEmail,
   getEmailCode, putEmailCode, bumpEmailCodeAttempts, deleteEmailCode, hasColumn, listRawTracks,
   deleteUser, setUserRole, updateUserPassword, ownerCount, deleteTrack, allSessions, systemStats,
+  setUserBanned, isBanned, addLyricIndex, findLyricByTitle, findLyricByTrack, countLyrics,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

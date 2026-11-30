@@ -71,7 +71,10 @@ label.check input{width:auto;margin:0}
       <button class="tab" data-pane="library">曲库与存储</button>
       <button class="tab" data-pane="users">用户与权限</button>
       <button class="tab" data-pane="system">系统监控</button>
+      <button class="tab" data-pane="lyrics">本地歌词库</button>
       <button class="tab" data-pane="backup">备份与恢复</button>
+      <button class="tab" data-pane="domain">域名绑定</button>
+      <button class="tab" data-pane="data">本地数据</button>
       <button class="tab" data-pane="settings">设置</button>
     </div>
     <div class="pane active" id="pane-overview">
@@ -104,6 +107,19 @@ label.check input{width:auto;margin:0}
         <h3>磁盘（媒体目录）</h3><div class="bar"><i id="diskBar" style="width:0"></i></div><p class="hint" id="diskText"></p></div>
       <div class="card"><h2>运行信息</h2><table><tbody id="runtime"></tbody></table></div>
     </div>
+    <div class="pane" id="pane-lyrics">
+      <div class="card"><h2>本地歌词库</h2>
+        <p class="sub">指定一个存放 .lrc 文件的目录，搜刮时优先从本地匹配；歌词会被复制到音乐同目录永久保存，不依赖网络。</p>
+        <div class="row"><input id="lyricDir" placeholder="/volume1/music/lyrics" style="flex:1;margin:0"><button id="scanLyricsBtn">扫描建索引</button><button class="ghost" id="applyLyricsBtn">导入到曲库</button></div>
+        <p class="hint" id="lyricInfo"></p><div class="msg" id="lyricMsg"></div>
+      </div>
+      <div class="card"><h2>导入外部 .lrc 目录</h2>
+        <p class="sub">从另一个目录批量导入歌词到索引（不会复制文件，仅建立匹配关系）。</p>
+        <div class="row"><input id="importLyricDir" placeholder="外部歌词目录" style="flex:1;margin:0"><button class="ghost" id="importLyricsBtn">导入</button></div>
+        <div class="msg" id="importLyricMsg"></div>
+      </div>
+    </div>
+
     <div class="pane" id="pane-backup">
       <div class="card"><h2>创建备份</h2><p class="sub">包含数据库与主密钥，密钥权限 0600。请离线妥善保存。</p>
         <button id="createBackupBtn">立即备份</button><div class="msg" id="backupMsg"></div></div>
@@ -111,6 +127,28 @@ label.check input{width:auto;margin:0}
       <div class="card"><h2>从备份恢复</h2><p class="sub">会覆盖当前数据库与密钥，恢复后建议重启服务。</p>
         <input type="file" id="restoreFile" accept=".tar.gz,.gz"><button class="danger" id="restoreBtn">恢复</button><div class="msg" id="restoreMsg"></div></div>
     </div>
+    <div class="pane" id="pane-domain">
+      <div class="card"><h2>当前监听</h2><p class="sub" id="listenInfo"></p></div>
+      <div class="card"><h2>绑定域名步骤</h2><ol id="domainSteps" style="padding-left:20px"></ol></div>
+      <div class="card"><h2>Caddy 反代配置（推荐）</h2><p class="sub">Caddy 自动申请并续期证书，最省事。</p><pre id="caddyConf" style="background:var(--bg);padding:14px;border-radius:8px;overflow:auto"></pre></div>
+      <div class="card"><h2>nginx 反代配置</h2><pre id="nginxConf" style="background:var(--bg);padding:14px;border-radius:8px;overflow:auto"></pre></div>
+    </div>
+
+    <div class="pane" id="pane-data">
+      <div class="card"><h2>本地数据存放位置</h2>
+        <p class="sub">所有用户数据都保存在本机，不上传云端。密码用 scrypt 哈希存储，音源 Cookie 用 AES-256-GCM 加密，主密钥只有你自己有。</p>
+        <table><tbody id="dataPaths"></tbody></table>
+        <p class="hint">修改路径后需重启服务生效；旧文件会自动迁移，请确认新目录可写。</p>
+      </div>
+      <div class="card"><h2>修改存储路径</h2><div class="form-grid">
+        <div><label>曲库数据库（文件）</label><input id="pathDb" placeholder="/volume1/@appdata/mspmusic/data/music-library.db"></div>
+        <div><label>主密钥（文件，权限 0600）</label><input id="pathSecret" placeholder="/volume1/@appdata/mspmusic/data/server.key"></div>
+        <div><label>媒体目录</label><input id="pathMedia" placeholder="/volume1/music"></div>
+        <div><label>歌词库目录</label><input id="pathLyric" placeholder="/volume1/music/lyrics"></div>
+        <div><label>备份目录</label><input id="pathBackup" placeholder="/volume1/@appdata/mspmusic/backups"></div>
+      </div><button id="savePathsBtn">保存并迁移</button><div class="msg" id="pathsMsg"></div></div>
+    </div>
+
     <div class="pane" id="pane-settings">
       <div class="card"><h2>邮箱验证码</h2><p class="sub">开启后客户端可用「邮箱 + 验证码」登录。</p><div class="form-grid">
         <div><label>启用</label><label class="check"><input type="checkbox" id="smtpEnabled"> 启用邮箱登录</label></div>

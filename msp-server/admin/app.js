@@ -78,6 +78,7 @@ async function loadUsers() {
   const [d, s] = await Promise.all([api('/api/v1/admin/users'), api('/api/v1/admin/sessions')]);
   $('users').innerHTML = d.users.map(u => `<tr><td>${esc(u.account)}</td><td>${esc(u.display_name || '-')}</td><td>${esc(u.email || '-')}</td><td>${u.role}</td><td>${fmt(u.created_at)}</td><td class="row">
     <select onchange="setRole('${u.id}',this.value)" style="width:auto;padding:3px;margin:0"><option ${u.role==='owner'?'selected':''}>owner</option><option ${u.role==='member'?'selected':''}>member</option><option ${u.role==='guest'?'selected':''}>guest</option></select>
+    <button class="${u.banned ? 'ghost' : 'danger'} sm" onclick="banUser('${u.id}',${u.banned ? 'false' : 'true'},'${esc(u.account)}')">${u.banned ? '解封' : '封禁'}</button>
     <button class="danger sm" onclick="delUser('${u.id}','${esc(u.account)}')">删除</button></td></tr>`).join('');
   $('sessions').innerHTML = (s.items || []).map(x => {
     const expired = x.revoked_at || x.expires_at < Date.now()/1000;
@@ -109,6 +110,28 @@ async function loadSettings() {
   $('scrapeEnabled').checked = sc.enabled; $('scrapeSources').value = sc.sources || ''; $('scrapeConcurrency').value = sc.concurrency;
   $('scrapeCover').checked = sc.cover; $('scrapeLyrics').checked = sc.lyrics; $('scrapeAutoOnScan').checked = sc.autoOnScan;
 }
+async function loadLyrics() {
+  const d = await api('/api/v1/admin/lyrics');
+  $('lyricDir').value = d.dir || '';
+  $('lyricInfo').textContent = `索引歌词 ${d.count} 条` + (d.valid ? (d.valid.ok ? ` · 目录有效：${d.valid.path}` : ` · ${d.valid.message}`) : ' · 尚未设置歌词目录');
+}
+async function loadDomain() {
+  const d = await api('/api/v1/admin/domain-guide');
+  $('listenInfo').textContent = `服务监听 ${d.listen}（仅本机）· 公网地址 ${d.publicUrl || '尚未设置'} · 局域网可用 ${d.lanHint}`;
+  $('domainSteps').innerHTML = d.steps.map(s => `<li>${esc(s)}</li>`).join('');
+  $('caddyConf').textContent = d.caddy;
+  $('nginxConf').textContent = d.nginx;
+}
+async function loadData() {
+  const d = await api('/api/v1/admin/paths');
+  $('dataPaths').innerHTML = [
+    ['曲库数据库', d.dbPath], ['主密钥', d.secretPath], ['媒体目录', d.mediaDir],
+    ['歌词库目录', d.lyricDir || '（未设置）'], ['备份目录', d.backupDir], ['配置文件', d.pathsFile],
+  ].map(([k, v]) => `<tr><td style="width:140px;color:var(--muted)">${k}</td><td><code>${esc(v)}</code></td></tr>`).join('');
+  $('pathDb').value = d.dbPath; $('pathSecret').value = d.secretPath;
+  $('pathMedia').value = d.mediaDir; $('pathLyric').value = d.lyricDir || '';
+  $('pathBackup').value = d.backupDir;
+}
 async function loadAll() {
   try {
     await loadOverview();
@@ -116,6 +139,9 @@ async function loadAll() {
     if (currentPane === 'users') await loadUsers();
     if (currentPane === 'system') await loadSystem();
     if (currentPane === 'backup') await loadBackups();
+    if (currentPane === 'lyrics') await loadLyrics();
+    if (currentPane === 'domain') await loadDomain();
+    if (currentPane === 'data') await loadData();
     if (currentPane === 'settings') await loadSettings();
   } catch (e) { console.error(e); }
 }
@@ -192,6 +218,34 @@ $('saveScrapeBtn').onclick = async () => {
   const body = { scrape: { enabled: $('scrapeEnabled').checked, sources: $('scrapeSources').value.trim(), concurrency: $('scrapeConcurrency').value.trim(), cover: $('scrapeCover').checked, lyrics: $('scrapeLyrics').checked, autoOnScan: $('scrapeAutoOnScan').checked } };
   try { await api('/api/v1/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); msg($('scrapeMsg'), '已保存'); }
   catch (e) { msg($('scrapeMsg'), e.message, false); }
+};
+
+
+async function banUser(id, banned, account) {
+  if (!confirm((banned ? '封禁' : '解封') + '用户 ' + account + '？')) return;
+  try { await api('/api/v1/admin/users/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ banned }) }); loadUsers(); }
+  catch (e) { alert(e.message); }
+}
+$('scanLyricsBtn').onclick = async () => {
+  msg($('lyricMsg'), '扫描中…');
+  try { const r = await api('/api/v1/admin/lyrics/scan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir: $('lyricDir').value.trim() }) }); msg($('lyricMsg'), `索引完成：${r.files} 个文件，共 ${r.total} 条`); loadLyrics(); }
+  catch (e) { msg($('lyricMsg'), e.message, false); }
+};
+$('applyLyricsBtn').onclick = async () => {
+  msg($('lyricMsg'), '导入中…');
+  try { const r = await api('/api/v1/admin/lyrics/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"limit":200}' }); msg($('lyricMsg'), `匹配 ${r.applied} / ${r.total} 首`); loadLyrics(); }
+  catch (e) { msg($('lyricMsg'), e.message, false); }
+};
+$('importLyricsBtn').onclick = async () => {
+  msg($('importLyricMsg'), '导入中…');
+  try { const r = await api('/api/v1/admin/lyrics/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir: $('importLyricDir').value.trim() }) }); msg($('importLyricMsg'), `导入 ${r.files} 个文件，共 ${r.total} 条`); loadLyrics(); }
+  catch (e) { msg($('importLyricMsg'), e.message, false); }
+};
+$('savePathsBtn').onclick = async () => {
+  const body = { dbPath: $('pathDb').value.trim(), secretPath: $('pathSecret').value.trim(), mediaDir: $('pathMedia').value.trim(), lyricDir: $('pathLyric').value.trim(), backupDir: $('pathBackup').value.trim() };
+  if (!confirm('修改路径会迁移数据库和密钥，需重启服务生效。确定继续？')) return;
+  try { const r = await api('/api/v1/admin/paths', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); msg($('pathsMsg'), `已迁移：${r.moved.join('、') || '无变更'}。请重启服务。`); loadData(); }
+  catch (e) { msg($('pathsMsg'), e.message, false); }
 };
 
 if (token) enter();

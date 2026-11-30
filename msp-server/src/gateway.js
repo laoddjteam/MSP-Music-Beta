@@ -13,6 +13,8 @@ const emailCode = require('./email-code');
 const settings = require('./settings');
 const scraper = require('./scraper');
 const backupApi = require('./backup');
+const lyricsLib = require('./lyrics');
+const pathsApi = require('./paths');
 
 function createGateway(cfg, secret) {
   const clients = new Set();
@@ -175,7 +177,7 @@ function createGateway(cfg, secret) {
       const email = String(body.email || '').trim().toLowerCase();
       const user = db.findUserByEmail(email);
       const r = emailCode.verify(email, emailCode.PURPOSE.LOGIN, body.code, secret);
-      if (!user || !r.ok) {
+      if (!user || user.banned || !r.ok) {
         noteFailure(key);
         db.writeAudit({ action: 'login.email', ip: ip(req), ua: req.headers['user-agent'], ok: false });
         return sendJson(res, 401, { error: { code: 'E_INVALID_CODE', message: '邮箱或验证码错误' } });
@@ -467,6 +469,12 @@ function createGateway(cfg, secret) {
           db.updateUserPassword(target.id, hash, salt);
           db.revokeAllSessions(target.id);
         }
+        if (Object.prototype.hasOwnProperty.call(body, 'banned')) {
+          if (target.id === user.id) return sendJson(res, 400, { error: { code: 'E_SELF', message: '不能封禁自己' } });
+          if (target.role === 'owner' && body.banned) return sendJson(res, 400, { error: { code: 'E_BAN_OWNER', message: '不能封禁管理员' } });
+          db.setUserBanned(target.id, !!body.banned);
+          db.revokeAllSessions(target.id);
+        }
         db.writeAudit({ userId: user.id, action: 'user.update:' + target.account, ip: ip(req), ua: req.headers['user-agent'], ok: true });
         return sendJson(res, 200, { ok: true });
       }
@@ -575,6 +583,79 @@ function createGateway(cfg, secret) {
       if (body.scrape) settings.setScrape(body.scrape);
       db.writeAudit({ userId: user.id, action: 'settings.update', ip: ip(req), ua: req.headers['user-agent'], ok: true });
       return sendJson(res, 200, settings.publicSettings(secret));
+    }
+
+    // ── 本地歌词库 ──
+    if (p === '/api/v1/admin/lyrics' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const dir = lyricsLib.lyricDir() || settings.get('lyricDir') || '';
+      return sendJson(res, 200, { dir, count: db.countLyrics(), valid: dir ? pathsApi.validateDir(dir) : null });
+    }
+
+    if (p === '/api/v1/admin/lyrics/scan' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      const dir = String(body.dir || lyricsLib.lyricDir() || '').trim();
+      try {
+        if (body.dir) settings.setLyricDir(dir);
+        const r = lyricsLib.scan(dir);
+        db.writeAudit({ userId: user.id, action: 'lyrics.scan', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, r);
+      } catch (e) { return sendJson(res, 400, { error: { code: 'E_LYRICS', message: e.message } }); }
+    }
+
+    if (p === '/api/v1/admin/lyrics/apply' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      try {
+        const r = body.dir ? lyricsLib.importDir(body.dir) : lyricsLib.applyAll(Number(body.limit) || 200);
+        db.writeAudit({ userId: user.id, action: 'lyrics.apply', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, r);
+      } catch (e) { return sendJson(res, 400, { error: { code: 'E_LYRICS', message: e.message } }); }
+    }
+
+    // ── 存储路径 ──
+    if (p === '/api/v1/admin/paths' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, pathsApi.effective(cfg));
+    }
+
+    if (p === '/api/v1/admin/paths' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      try {
+        const r = pathsApi.update(cfg, body);
+        db.writeAudit({ userId: user.id, action: 'paths.update', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, r);
+      } catch (e) { return sendJson(res, 400, { error: { code: 'E_PATHS', message: e.message } }); }
+    }
+
+    if (p === '/api/v1/admin/paths/validate' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      return sendJson(res, 200, pathsApi.validateDir(String(body.dir || '')));
+    }
+
+    // ── 域名绑定向导 ──
+    if (p === '/api/v1/admin/domain-guide' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, {
+        host: cfg.host,
+        port: cfg.port,
+        listen: `${cfg.host}:${cfg.port}`,
+        publicUrl: cfg.publicUrl,
+        lanHint: '在同一局域网内，客户端直接填 http://<NAS的局域网IP>:' + cfg.port,
+        caddy: `${cfg.publicUrl || 'music.example.com'} {\n    reverse_proxy 127.0.0.1:${cfg.port}\n}`,
+        nginx: `server {\n    listen 443 ssl http2;\n    server_name ${cfg.publicUrl ? cfg.publicUrl.replace(/^https?:\/\//, '') : 'music.example.com'};\n    # ssl_certificate /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n    location / {\n        proxy_pass http://127.0.0.1:${cfg.port};\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}`,
+        steps: [
+          '1. DNS：把域名 A 记录指向 NAS 公网 IP（或 CNAME 到你的 DDNS 域名）',
+          '2. 端口：路由器把 80/443 转发到 NAS；服务器本身只监听 ' + cfg.host + ':' + cfg.port,
+          '3. 反代：在 NAS 上装 Caddy 或 nginx，用上面的配置把域名反代到 127.0.0.1:' + cfg.port,
+          '4. 证书：Caddy 自动申请 Let’s Encrypt；nginx 可用 certbot 申请',
+          '5. 回到本页设置页填 publicUrl，或在 server.yaml 写 publicUrl 并重启',
+          '6. 客户端服务器地址填 https://<你的域名>，首次登录确认服务器指纹',
+        ],
+      });
     }
 
     if (p === '/api/v1/admin/mail/test' && method === 'POST') {

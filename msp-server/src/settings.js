@@ -71,12 +71,20 @@ function setScrape(body) {
   return scrape();
 }
 
+function setLyricDir(dir) {
+  db.setSetting('lyricDir', String(dir || '').trim());
+  return get('lyricDir');
+}
+function get(key) { return db.getSetting(key); }
+
 function publicSettings(secret) {
   const s = smtp(secret);
   return {
     smtp: { enabled: s.enabled, host: s.host, port: s.port, secure: s.secure, allowPlain: s.allowPlain, user: s.user, from: s.from, hasPassword: !!s.password },
     scrape: scrape(),
+    lyricDir: get('lyricDir'),
+    lyricCount: require('./db').countLyrics(),
   };
 }
 
-module.exports = { smtp, setSmtp, scrape, setScrape, publicSettings };
+module.exports = { smtp, setSmtp, scrape, setScrape, publicSettings, setLyricDir, get };

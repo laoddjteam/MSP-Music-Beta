@@ -78,7 +78,7 @@ function issueSession(user, deviceId, secret) {
 
 function login(account, password, deviceId, secret) {
   const user = db.findUserByAccount(account);
-  if (!user || !verifyPassword(password, user)) return null;
+  if (!user || user.banned || !verifyPassword(password, user)) return null;
   return issueSession(user, String(deviceId || 'unknown').slice(0, 80), secret);
 }
 
@@ -96,7 +96,7 @@ function refresh(refreshToken, secret) {
     return null;
   }
   const user = db.findUserById(body.sub);
-  if (!user) return null;
+  if (!user || user.banned) return null;
   const base = { sub: user.id, sid: session.id, dev: session.device_id, role: user.role };
   const nextRefresh = sign(secret, base, REFRESH_TTL, 'r');
   db.updateSessionRefresh(session.id, sha256(nextRefresh), db.now() + REFRESH_TTL);
