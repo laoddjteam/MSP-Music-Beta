@@ -21,7 +21,21 @@ function main() {
   }
 
   if (db.ownerExists()) {
-    console.log('[setup] owner 已存在，跳过账号创建。');
+    // --reset-password <账号> [--password 新密码]：忘记密码时重置指定账号
+    if (process.argv.includes('--reset-password')) {
+      const target = String(arg('reset-password') || '').trim().toLowerCase();
+      const newPassword = String(arg('password') || '');
+      const user = db.findUserByAccount(target);
+      if (!user) { console.error(`[setup] 账号不存在：${target}`); process.exit(1); }
+      if (newPassword.length < 8) { console.error('[setup] 请提供 --password（至少 8 位）'); process.exit(1); }
+      const { hash, salt } = auth.hashPassword(newPassword);
+      db.updateUserPassword(user.id, hash, salt);
+      db.revokeAllSessions(user.id);
+      console.log(`[setup] 已重置 ${target} 的密码，所有登录会话已撤销。`);
+      db.close();
+      return;
+    }
+    console.log('[setup] owner 已存在，跳过账号创建。（忘记密码可用 --reset-password <账号> --password <新密码> 重置）');
     db.close();
     return;
   }
