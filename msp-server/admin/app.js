@@ -31,27 +31,6 @@ async function doLogin() {
     $('password').value = ''; await enter();
   } catch (e) { $('loginErr').textContent = e.message; }
 }
-async function doMailLogin() {
-  $('loginErr').textContent = '';
-  try {
-    const r = await fetch('/api/v1/auth/login/email', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: $('mailEmail').value.trim(), code: $('mailCode').value.trim(), device: 'admin-web' }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error?.message || '登录失败');
-    token = d.access_token; sessionStorage.setItem('msp_admin_token', token); await enter();
-  } catch (e) { $('loginErr').textContent = e.message; }
-}
-async function sendCode() {
-  $('loginErr').textContent = '';
-  try {
-    const r = await fetch('/api/v1/auth/email/send', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: $('mailEmail').value.trim(), purpose: 'login' }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error?.message || '发送失败');
-    $('loginErr').style.color = 'var(--ok)'; $('loginErr').textContent = '验证码已发送';
-  } catch (e) { $('loginErr').style.color = 'var(--danger)'; $('loginErr').textContent = e.message; }
-}
-
 async function loadOverview() {
   const [ov, audit, info, fp] = await Promise.all([
     api('/api/v1/admin/overview'), api('/api/v1/admin/audit?limit=12'), api('/api/v1/info'), api('/api/v1/fingerprint'),
@@ -158,8 +137,6 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   loadAll();
 });
 $('loginBtn').onclick = doLogin;
-$('mailLoginBtn').onclick = doMailLogin;
-$('sendCodeBtn').onclick = sendCode;
 $('logoutBtn').onclick = logout;
 $('refreshBtn').onclick = () => loadAll().catch(e => alert(e.message));
 $('password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
