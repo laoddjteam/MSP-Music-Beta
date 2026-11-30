@@ -4,7 +4,7 @@
 
 ## 产物
 
-- `mspmusic-1.0.0.fpk` — 可直接安装的应用包（35 KB，纯 JS，无架构依赖）
+- `mspmusic.fpk` — 可直接安装的应用包（35 KB，纯 JS，无架构依赖）
 
 ## 包含什么
 
@@ -19,7 +19,7 @@
 fpk 是 **gzip 压缩的 tar 包**，不是 zip。本目录的 `build-fpk.cjs` 按官方格式生成：
 
 ```
-mspmusic-1.0.0.fpk
+mspmusic.fpk
 ├── manifest / ICON.PNG / ICON_256.PNG
 ├── app.tgz          <- app/ 目录内容（安装后为 target/）
 ├── cmd/             <- 生命周期脚本
@@ -54,7 +54,7 @@ mspmusic-1.0.0.fpk
 
 ## 安装
 
-1. 把 `mspmusic-1.0.0.fpk` 传到飞牛 NAS。
+1. 把 `mspmusic.fpk` 传到飞牛 NAS。
 2. 应用中心 → 手动安装 → 选择 fpk。
 3. 安装向导会要求填**管理员账号和密码**（创建 owner），以及提示固定端口 `18753`。
 4. 安装完成，桌面出现「MSP Music 服务器」图标，点击打开管理后台。
@@ -62,7 +62,7 @@ mspmusic-1.0.0.fpk
 命令行安装：
 
 ```bash
-appcenter-cli install-fpk mspmusic-1.0.0.fpk
+appcenter-cli install-fpk mspmusic.fpk
 ```
 
 ## 访问
@@ -87,7 +87,7 @@ appcenter-cli install-fpk mspmusic-1.0.0.fpk
 
 ```bash
 node fnos/gen-icons.cjs     # 重新生成图标（可选）
-node fnos/build-fpk.cjs     # 生成 mspmusic-1.0.0.fpk
+node fnos/build-fpk.cjs     # 生成 mspmusic.fpk
 ```
 
 脚本会校验必需文件与 JSON 合法性。也支持用官方 `fnpack build --directory fnos/msp-music` 打包。

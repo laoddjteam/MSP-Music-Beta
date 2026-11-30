@@ -13,7 +13,7 @@ const tar = require('tar');
 
 const root = path.join(__dirname, 'msp-music');
 const staging = path.join(__dirname, '.fpk-stage');
-const out = path.join(__dirname, 'mspmusic-1.0.0.fpk');
+const out = path.join(__dirname, 'mspmusic.fpk');
 
 function check() {
   const required = [
@@ -25,7 +25,7 @@ function check() {
     if (!fs.existsSync(path.join(root, rel))) throw new Error(`缺少必需文件: ${rel}`);
   }
   for (const rel of ['config/privilege', 'config/resource', 'app/ui/config',
-    'wizard/install', 'wizard/upgrade', 'wizard/uninstall', 'wizard/config']) {
+    'wizard/install', 'wizard/config', 'wizard/uninstall']) {
     JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
   }
 }
@@ -44,17 +44,23 @@ async function build() {
   const appTgz = path.join(staging, 'app.tgz');
   await tar.c({ gzip: true, file: appTgz, cwd: path.join(root, 'app'), portable: true }, ['ui', 'server']);
 
-  // 2) 顶层文件：manifest / 图标 / cmd / config / wizard
-  cp(path.join(root, 'manifest'), path.join(staging, 'manifest'));
+  // 2) manifest：注入 checksum = app.tgz 的 MD5（fnOS 安装时校验，缺失会报"应用包格式不符合系统版本要求"）
+  const crypto = require('crypto');
+  const md5 = crypto.createHash('md5').update(fs.readFileSync(appTgz)).digest('hex');
+  const manifest = fs.readFileSync(path.join(root, 'manifest'), 'utf8')
+    .replace('__CHECKSUM__', md5);
+  fs.writeFileSync(path.join(staging, 'manifest'), manifest);
+
+  // 3) 顶层文件：图标 / cmd / config / wizard
   cp(path.join(root, 'ICON.PNG'), path.join(staging, 'ICON.PNG'));
   cp(path.join(root, 'ICON_256.PNG'), path.join(staging, 'ICON_256.PNG'));
   for (const dir of ['cmd', 'config', 'wizard']) {
-    fs.cpSync(path.join(root, dir), path.join(staging, dir), { recursive: true });
+    fs.cpSync(path.join(root, dir), path.join(staging, dir), { recursive: true, filter: (s) => !s.endsWith('wizard/upgrade') });
   }
 
-  // 3) 顶层 fpk = gzip tar
+  // 4) 顶层 fpk = gzip tar（app.tgz 在前，与 fnpack 产物一致）
   await tar.c({ gzip: true, file: out, cwd: staging, portable: true },
-    fs.readdirSync(staging).sort());
+    ['app.tgz', ...fs.readdirSync(staging).filter((f) => f !== 'app.tgz').sort()]);
 
   fs.rmSync(staging, { recursive: true, force: true });
   const size = fs.statSync(out).size;
