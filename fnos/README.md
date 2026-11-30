@@ -9,8 +9,25 @@
 ## 包含什么
 
 - 常驻 Node 服务：曲库、Range 流、收藏/历史、在线音源代理、WebSocket
-- Web 管理后台：`/admin/index.html`，登录后看运行状态、账号、审计、服务器指纹
+- Web 管理后台：`/admin/index.html`，运行状态、账号、审计、服务器指纹
+- **邮箱验证码登录**：后台配置 SMTP（密码加密存储），客户端可用「邮箱 + 验证码」登录
+- **全自动歌曲刮削**：从在线源补全标题/歌手/专辑/封面/歌词，后台可配置来源优先级与并发数并手动触发
 - 依赖声明：`install_dep_apps=nodejs_v22`（飞牛应用中心会自动装 Node 22 运行时）
+
+## fpk 格式说明
+
+fpk 是 **gzip 压缩的 tar 包**，不是 zip。本目录的 `build-fpk.cjs` 按官方格式生成：
+
+```
+mspmusic-1.0.0.fpk
+├── manifest / ICON.PNG / ICON_256.PNG
+├── app.tgz          <- app/ 目录内容（安装后为 target/）
+├── cmd/             <- 生命周期脚本
+├── config/          <- privilege + resource
+└── wizard/          <- 安装向导
+```
+
+早期版本误用 zip 格式，飞牛会提示「不是有效的 fpk 包」——现在已修正。
 
 ## 安装
 

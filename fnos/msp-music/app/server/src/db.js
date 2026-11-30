@@ -73,15 +73,81 @@ CREATE TABLE IF NOT EXISTS audit (
   ua TEXT NOT NULL,
   ok INTEGER NOT NULL
 );
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS email_codes (
+  email TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (email, purpose)
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_codes_exp ON email_codes(expires_at);
+PRAGMA user_version = 2;
 `;
 
 function init(cfg) {
   if (db) return db;
   db = new DatabaseSync(cfg.dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  const version = db.prepare('PRAGMA user_version').get().user_version;
   db.exec(SCHEMA);
+  // v2：users 增加邮箱字段（幂等迁移）
+  if (version < 2) {
+    const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+    if (!cols.includes('email')) db.exec('ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ""');
+    if (!cols.includes('email_verified')) db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0');
+    db.exec('PRAGMA user_version = 2');
+  }
   return db;
+}
+
+// ── 应用设置（SMTP、刮削配置等）──
+function getSetting(key) {
+  const r = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(String(key));
+  return r ? r.value : '';
+}
+function setSetting(key, value) {
+  db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
+    .run(String(key), String(value), now());
+}
+function listSettings() {
+  return db.prepare('SELECT key, value, updated_at FROM app_settings ORDER BY key').all();
+}
+function findUserByEmail(email) {
+  return db.prepare('SELECT * FROM users WHERE email = ? LIMIT 1').get(String(email || '').toLowerCase()) || null;
+}
+function setUserEmail(userId, email, verified) {
+  db.prepare('UPDATE users SET email = ?, email_verified = ? WHERE id = ?')
+    .run(String(email || '').toLowerCase(), verified ? 1 : 0, String(userId));
+}
+
+// ── 邮箱验证码 ──
+function getEmailCode(email, purpose) {
+  return db.prepare('SELECT * FROM email_codes WHERE email = ? AND purpose = ?')
+    .get(String(email), String(purpose)) || null;
+}
+function putEmailCode(email, purpose, codeHash, expiresAt) {
+  db.prepare(`INSERT INTO email_codes (email, code_hash, purpose, expires_at, attempts)
+              VALUES (?, ?, ?, ?, 0)
+              ON CONFLICT(email, purpose) DO UPDATE SET
+                code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0`)
+    .run(String(email), String(codeHash), String(purpose), Number(expiresAt));
+}
+function bumpEmailCodeAttempts(email, purpose) {
+  db.prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE email = ? AND purpose = ?')
+    .run(String(email), String(purpose));
+}
+function deleteEmailCode(email, purpose) {
+  db.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').run(String(email), String(purpose));
+}
+function hasColumn(table, column) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
 }
 
 function close() {
@@ -213,6 +279,10 @@ function listTracks({ limit = 100, cursor = '', q = '' } = {}) {
 function getTrack(id) {
   return db.prepare('SELECT * FROM tracks WHERE track_key = ?').get(String(id || '')) || null;
 }
+function listRawTracks(limit = 100) {
+  return db.prepare('SELECT * FROM tracks ORDER BY track_key LIMIT ?')
+    .all(Math.min(500, Math.max(1, Number(limit) || 100)));
+}
 
 function addFavorite(userId, trackKey) {
   db.prepare(`INSERT OR IGNORE INTO favorites (user_id, track_key, created_at) VALUES (?, ?, ?)`)
@@ -266,6 +336,8 @@ function overview() {
 
 module.exports = {
   init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers, queryAudit, overview,
+  getSetting, setSetting, listSettings, findUserByEmail, setUserEmail,
+  getEmailCode, putEmailCode, bumpEmailCodeAttempts, deleteEmailCode, hasColumn, listRawTracks,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

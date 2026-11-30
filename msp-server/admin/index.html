@@ -29,6 +29,10 @@ th{color:var(--muted);font-weight:500;font-size:12px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .hint{font-size:12px;color:var(--muted);margin-top:12px}
 code{background:var(--bg);padding:2px 6px;border-radius:4px;font-size:12px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px}
+label.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);margin:8px 0}
+label.check input{width:auto;margin:0}
+.msg{font-size:13px;margin-top:10px;min-height:18px}
 </style>
 </head>
 <body>
@@ -65,6 +69,44 @@ code{background:var(--bg);padding:2px 6px;border-radius:4px;font-size:12px}
     <h2>最近审计</h2>
     <table><thead><tr><th>时间</th><th>动作</th><th>IP</th><th>结果</th></tr></thead>
     <tbody id="audit"></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>设置 · 邮箱验证码</h2>
+    <p class="sub" style="margin-bottom:18px">开启后，客户端可用「邮箱 + 验证码」登录。用户需先在客户端绑定邮箱。</p>
+    <div class="form-grid">
+      <div><label>启用邮箱登录</label><label class="check"><input type="checkbox" id="smtpEnabled"> 启用</label></div>
+      <div><label>SMTP 主机</label><input id="smtpHost" placeholder="smtp.example.com"></div>
+      <div><label>端口</label><input id="smtpPort" placeholder="587"></div>
+      <div><label>发件邮箱 / 用户名</label><input id="smtpUser" placeholder="noreply@example.com"></div>
+      <div><label>密码 / 授权码</label><input id="smtpPassword" type="password" placeholder="留空表示不修改"></div>
+      <div><label>SSL（465 端口勾选）</label><label class="check"><input type="checkbox" id="smtpSecure"> 使用 SSL</label></div>
+      <div><label>内网明文（仅可信网络）</label><label class="check"><input type="checkbox" id="smtpAllowPlain"> 不要求 STARTTLS</label></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="saveMailBtn">保存邮箱设置</button>
+      <button class="ghost" id="testMailBtn">发送测试邮件</button>
+      <input id="testMailTo" placeholder="收件邮箱" style="width:200px;margin:0">
+    </div>
+    <div class="msg" id="mailMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>设置 · 歌曲搜刮</h2>
+    <p class="sub" style="margin-bottom:18px">扫描后自动从在线源补全标题、歌手、专辑、封面与歌词，写回曲库。</p>
+    <div class="form-grid">
+      <div><label>来源优先级（逗号分隔）</label><input id="scrapeSources" placeholder="qq,netease,musicbrainz,lrclib"></div>
+      <div><label>并发数（1-8）</label><input id="scrapeConcurrency" placeholder="2"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="scrapeEnabled"> 启用搜刮</label>
+    <label class="check"><input type="checkbox" id="scrapeCover"> 下载封面</label>
+    <label class="check"><input type="checkbox" id="scrapeLyrics"> 下载歌词</label>
+    <label class="check"><input type="checkbox" id="scrapeAutoOnScan"> 扫描后自动刮削</label>
+    <div class="row" style="margin-top:12px">
+      <button id="saveScrapeBtn">保存搜刮设置</button>
+      <button class="ghost" id="scrapeBtn">立即刮削 50 首</button>
+    </div>
+    <div class="msg" id="scrapeMsg"></div>
   </div>
 
   <div class="card">
@@ -120,13 +162,29 @@ function fmtTime(ts) {
 }
 
 async function load() {
-  const [ov, users, audit, info, fp] = await Promise.all([
+  const [ov, users, audit, info, fp, cfg] = await Promise.all([
     api('/api/v1/admin/overview'),
     api('/api/v1/admin/users'),
     api('/api/v1/admin/audit?limit=12'),
     api('/api/v1/info'),
-    api('/api/v1/fingerprint')
+    api('/api/v1/fingerprint'),
+    api('/api/v1/admin/settings')
   ]);
+
+  const sm = cfg.smtp;
+  $('smtpEnabled').checked = sm.enabled;
+  $('smtpHost').value = sm.host || '';
+  $('smtpPort').value = sm.port || 587;
+  $('smtpUser').value = sm.user || '';
+  $('smtpSecure').checked = sm.secure;
+  $('smtpAllowPlain').checked = !!sm.allowPlain;
+  const sc = cfg.scrape;
+  $('scrapeEnabled').checked = sc.enabled;
+  $('scrapeSources').value = sc.sources || '';
+  $('scrapeConcurrency').value = sc.concurrency || 2;
+  $('scrapeCover').checked = sc.cover;
+  $('scrapeLyrics').checked = sc.lyrics;
+  $('scrapeAutoOnScan').checked = sc.autoOnScan;
 
   const items = [
     ['曲目', ov.tracks], ['账号', ov.users], ['在线会话', ov.sessions],
@@ -158,6 +216,53 @@ async function enter() {
 $('loginBtn').onclick = doLogin;
 $('refreshBtn').onclick = () => load().catch(e => alert(e.message));
 $('password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+
+$('saveMailBtn').onclick = async () => {
+  const body = { smtp: {
+    enabled: $('smtpEnabled').checked, host: $('smtpHost').value.trim(),
+    port: $('smtpPort').value.trim(), user: $('smtpUser').value.trim(),
+    secure: $('smtpSecure').checked, allowPlain: $('smtpAllowPlain').checked, from: $('smtpUser').value.trim(),
+  }};
+  if ($('smtpPassword').value) body.smtp.password = $('smtpPassword').value;
+  try {
+    await api('/api/v1/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    $('smtpPassword').value = '';
+    $('mailMsg').textContent = '已保存'; $('mailMsg').style.color = 'var(--ok)';
+  } catch (e) { $('mailMsg').textContent = e.message; $('mailMsg').style.color = 'var(--danger)'; }
+};
+
+$('testMailBtn').onclick = async () => {
+  $('mailMsg').textContent = '发送中…';
+  try {
+    await api('/api/v1/admin/mail/test', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: $('testMailTo').value.trim() }) });
+    $('mailMsg').textContent = '测试邮件已发送'; $('mailMsg').style.color = 'var(--ok)';
+  } catch (e) { $('mailMsg').textContent = e.message; $('mailMsg').style.color = 'var(--danger)'; }
+};
+
+$('saveScrapeBtn').onclick = async () => {
+  const body = { scrape: {
+    enabled: $('scrapeEnabled').checked, sources: $('scrapeSources').value.trim(),
+    concurrency: $('scrapeConcurrency').value.trim(), cover: $('scrapeCover').checked,
+    lyrics: $('scrapeLyrics').checked, autoOnScan: $('scrapeAutoOnScan').checked,
+  }};
+  try {
+    await api('/api/v1/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    $('scrapeMsg').textContent = '已保存'; $('scrapeMsg').style.color = 'var(--ok)';
+  } catch (e) { $('scrapeMsg').textContent = e.message; $('scrapeMsg').style.color = 'var(--danger)'; }
+};
+
+$('scrapeBtn').onclick = async () => {
+  $('scrapeBtn').disabled = true;
+  $('scrapeMsg').textContent = '正在刮削，可能需要几分钟…';
+  try {
+    const r = await api('/api/v1/library/scrape', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"limit":50}' });
+    $('scrapeMsg').textContent = `完成：成功 ${r.success} / 失败 ${r.failed} / 共 ${r.total}`;
+    $('scrapeMsg').style.color = 'var(--ok)';
+    load().catch(() => {});
+  } catch (e) { $('scrapeMsg').textContent = e.message; $('scrapeMsg').style.color = 'var(--danger)'; }
+  finally { $('scrapeBtn').disabled = false; }
+};
 
 if (token) enter();
 </script>

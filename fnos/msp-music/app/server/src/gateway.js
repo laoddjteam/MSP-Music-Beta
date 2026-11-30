@@ -9,6 +9,9 @@ const library = require('./library');
 const stream = require('./stream');
 const vault = require('./vault');
 const providerBroker = require('./provider-broker');
+const emailCode = require('./email-code');
+const settings = require('./settings');
+const scraper = require('./scraper');
 
 function createGateway(cfg, secret) {
   const clients = new Set();
@@ -140,6 +143,46 @@ function createGateway(cfg, secret) {
       });
     }
 
+    // ── 邮箱验证码（公开接口，无需 token）──
+    if (p === '/api/v1/auth/email/send' && method === 'POST') {
+      const s = settings.smtp(secret);
+      if (!s.enabled || !s.host) return sendJson(res, 400, { error: { code: 'E_MAIL_DISABLED', message: '服务端未启用邮箱验证码' } });
+      const body = await readBody(req);
+      const purpose = body.purpose === 'bind' ? emailCode.PURPOSE.BIND : emailCode.PURPOSE.LOGIN;
+      const email = String(body.email || '').trim().toLowerCase();
+      if (purpose === emailCode.PURPOSE.LOGIN && !db.findUserByEmail(email)) {
+        return sendJson(res, 200, { ok: true }); // 不暴露账号是否存在
+      }
+      try {
+        const code = emailCode.issue(email, purpose, secret);
+        await emailCode.send(email, purpose, secret, s, code);
+        db.writeAudit({ action: 'email.send:' + purpose, ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, { ok: true, expiresIn: emailCode.TTL });
+      } catch (e) {
+        db.writeAudit({ action: 'email.send:' + purpose, ip: ip(req), ua: req.headers['user-agent'], ok: false });
+        const status = e.code === 'E_TOO_SOON' ? 429 : 400;
+        return sendJson(res, status, { error: { code: e.code || 'E_MAIL_FAILED', message: e.message } });
+      }
+    }
+
+    if (p === '/api/v1/auth/login/email' && method === 'POST') {
+      const body = await readBody(req);
+      const key = `${ip(req)}:email`;
+      if (rateLimited(key)) return sendJson(res, 429, { error: { code: 'E_TOO_MANY', message: '尝试次数过多' } });
+      const email = String(body.email || '').trim().toLowerCase();
+      const user = db.findUserByEmail(email);
+      const r = emailCode.verify(email, emailCode.PURPOSE.LOGIN, body.code, secret);
+      if (!user || !r.ok) {
+        noteFailure(key);
+        db.writeAudit({ action: 'login.email', ip: ip(req), ua: req.headers['user-agent'], ok: false });
+        return sendJson(res, 401, { error: { code: 'E_INVALID_CODE', message: '邮箱或验证码错误' } });
+      }
+      failures.delete(key);
+      const tokens = auth.issueSession(user, String(body.device || 'unknown').slice(0, 80), secret);
+      db.writeAudit({ userId: user.id, action: 'login.email', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ...tokens, user: { id: user.id, account: user.account, role: user.role } });
+    }
+
     if (p === '/api/v1/auth/setup' && method === 'POST') {
       if (db.ownerExists()) return sendJson(res, 409, { error: { code: 'E_ALREADY_SETUP', message: '服务器已初始化' } });
       const body = await readBody(req);
@@ -214,6 +257,20 @@ function createGateway(cfg, secret) {
     }
     if (p === '/api/v1/devices') return sendJson(res, 200, { devices: db.listDevices(user.id) });
 
+    // 绑定邮箱：先校验 bind 验证码，再写入用户
+    if (p === '/api/v1/me/email' && method === 'POST') {
+      const body = await readBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!emailCode.validEmail(email)) return sendJson(res, 400, { error: { code: 'E_BAD_EMAIL', message: '邮箱格式不正确' } });
+      const owner = db.findUserByEmail(email);
+      if (owner && owner.id !== user.id) return sendJson(res, 409, { error: { code: 'E_EMAIL_USED', message: '邮箱已被占用' } });
+      const r = emailCode.verify(email, emailCode.PURPOSE.BIND, body.code, secret);
+      if (!r.ok) return sendJson(res, 400, { error: { code: 'E_INVALID_CODE', message: '验证码错误或已过期' } });
+      db.setUserEmail(user.id, email, true);
+      db.writeAudit({ userId: user.id, action: 'email.bind', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ok: true, email });
+    }
+
     if (p === '/api/v1/library/tracks') {
       return sendJson(res, 200, db.listTracks({
         limit: urlObj.searchParams.get('limit'),
@@ -225,7 +282,22 @@ function createGateway(cfg, secret) {
       if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
       const count = library.scan(cfg.mediaDir);
       broadcast('library:scan-progress', { done: true, count });
-      return sendJson(res, 200, { ok: true, count });
+      let scrape = null;
+      if (settings.scrape().autoOnScan) {
+        scrape = await scraper.run({ limit: 50 });
+        broadcast('library:scrape-progress', scrape);
+      }
+      return sendJson(res, 200, { ok: true, count, scrape });
+    }
+
+    // 手动触发刮削（owner）
+    if (p === '/api/v1/library/scrape' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      const result = await scraper.run({ limit: Math.min(Number(body.limit) || 50, 200), trackKey: body.trackKey });
+      broadcast('library:scrape-progress', result);
+      db.writeAudit({ userId: user.id, action: 'library.scrape', ip: ip(req), ua: req.headers['user-agent'], ok: !!result.ok });
+      return sendJson(res, 200, result);
     }
 
     const mCover = /^\/api\/v1\/library\/cover\/([0-9a-f]{16})$/.exec(p);
@@ -354,6 +426,32 @@ function createGateway(cfg, secret) {
     if (p === '/api/v1/admin/overview' && method === 'GET') {
       if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
       return sendJson(res, 200, db.overview());
+    }
+
+    if (p === '/api/v1/admin/settings' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, settings.publicSettings(secret));
+    }
+
+    if (p === '/api/v1/admin/settings' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      if (body.smtp) settings.setSmtp(secret, body.smtp);
+      if (body.scrape) settings.setScrape(body.scrape);
+      db.writeAudit({ userId: user.id, action: 'settings.update', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, settings.publicSettings(secret));
+    }
+
+    if (p === '/api/v1/admin/mail/test' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      const s = settings.smtp(secret);
+      const to = String(body.to || user.email || '').trim();
+      if (!emailCode.validEmail(to)) return sendJson(res, 400, { error: { code: 'E_BAD_EMAIL', message: '请填写收件邮箱' } });
+      try {
+        await require('./mailer').send(s, to, 'MSP Music 测试邮件', '这是一封来自 MSP Music 服务器的测试邮件。');
+        return sendJson(res, 200, { ok: true });
+      } catch (e) { return sendJson(res, 400, { error: { code: 'E_MAIL_FAILED', message: e.message } }); }
     }
 
     if (p === '/api/v1/admin/audit' && method === 'GET') {
