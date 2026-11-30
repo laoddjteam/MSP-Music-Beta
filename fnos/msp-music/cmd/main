@@ -1,0 +1,61 @@
+#!/bin/sh
+# MSP Music 服务器生命周期脚本
+# 铁律：所有路径用 TRIM_* 环境变量，不硬编码。
+
+APPDIR="${TRIM_APPDEST:-/var/apps/mspmusic}"
+RUNDIR="${TRIM_PKGVAR:-$APPDIR/var}"
+
+# 官方 nodejs_v22 运行时包路径
+NODE_ROOT="/var/apps/nodejs_v22/target/bin"
+if [ -d "$NODE_ROOT" ]; then
+  export PATH="$NODE_ROOT:$PATH"
+fi
+NODE_BIN="${TRIM_NODE_BIN:-node}"
+PIDFILE="$RUNDIR/msp-server.pid"
+LOGFILE="$RUNDIR/msp-server.log"
+PORT="${TRIM_SERVICE_PORT:-18753}"
+MEDIA="${TRIM_DATA_SHARE_PATHS:-$RUNDIR/music}"
+
+mkdir -p "$RUNDIR"
+
+find_pid() {
+  [ -f "$PIDFILE" ] || return 1
+  pid=$(cat "$PIDFILE" 2>/dev/null)
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  echo "$pid"
+  return 0
+}
+
+case "$1" in
+  start)
+    if find_pid >/dev/null; then
+      echo "already running"
+      exit 0
+    fi
+    cd "$APPDIR/app/server" || exit 1
+    MSP_HOST=127.0.0.1 MSP_PORT="$PORT" \
+    MSP_DATA_DIR="$RUNDIR/data" MSP_MEDIA_DIR="$MEDIA" \
+      "$NODE_BIN" src/index.js >>"$LOGFILE" 2>&1 &
+    echo $! > "$PIDFILE"
+    echo "started pid=$(cat "$PIDFILE")"
+    ;;
+  stop)
+    pid=$(find_pid) || { echo "not running"; exit 0; }
+    kill "$pid" 2>/dev/null
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+    kill -9 "$pid" 2>/dev/null
+    rm -f "$PIDFILE"
+    echo "stopped"
+    ;;
+  status)
+    pid=$(find_pid) && { echo "running pid=$pid"; exit 0; }
+    echo "stopped"
+    exit 3
+    ;;
+  *)
+    echo "usage: $0 {start|stop|status}" >&2
+    exit 2
+    ;;
+esac

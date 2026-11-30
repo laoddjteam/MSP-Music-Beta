@@ -1,0 +1,402 @@
+'use strict';
+
+const http = require('http');
+const path = require('path');
+const crypto = require('crypto');
+const db = require('./db');
+const auth = require('./auth');
+const library = require('./library');
+const stream = require('./stream');
+const vault = require('./vault');
+const providerBroker = require('./provider-broker');
+
+function createGateway(cfg, secret) {
+  const clients = new Set();
+  const failures = new Map();
+  const searchLimits = new Map();
+
+  function sendJson(res, status, obj, extra = {}) {
+    const body = Buffer.from(JSON.stringify(obj));
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': body.length,
+      ...(cfg.allowOrigin ? { 'Access-Control-Allow-Origin': cfg.allowOrigin } : {}),
+      ...(cfg.hsts ? { 'Strict-Transport-Security': `max-age=${cfg.hstsMaxAge}; includeSubDomains` } : {}),
+      ...extra,
+    });
+    res.end(body);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size <= 1024 * 1024) chunks.push(c);
+      });
+      req.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+        catch { resolve({}); }
+      });
+      req.on('error', () => resolve({}));
+    });
+  }
+
+  function ip(req) {
+    return String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  }
+
+  function rateLimited(key) {
+    const rec = failures.get(key);
+    if (!rec) return false;
+    if (rec.until && rec.until > Date.now()) return true;
+    if (rec.until && rec.until <= Date.now()) failures.delete(key);
+    return false;
+  }
+
+  function noteFailure(key) {
+    const rec = failures.get(key) || { count: 0, until: 0 };
+    rec.count += 1;
+    if (rec.count >= 10) rec.until = Date.now() + 15 * 60 * 1000;
+    failures.set(key, rec);
+  }
+
+  function frame(payload) {
+    const data = Buffer.from(JSON.stringify(payload));
+    const head = Buffer.alloc(data.length < 126 ? 2 : 4);
+    head[0] = 0x81;
+    if (data.length < 126) head[1] = data.length;
+    else { head[1] = 126; head.writeUInt16BE(data.length, 2); }
+    return Buffer.concat([head, data]);
+  }
+
+  function broadcast(event, data) {
+    const buf = frame({ event, data, at: db.now() });
+    for (const ws of clients) {
+      try { ws.write(buf); } catch { clients.delete(ws); }
+    }
+  }
+
+  function signedUrl(trackId, deviceId, ttl = 60) {
+    const exp = db.now() + ttl;
+    const sig = auth.sha256(crypto.createHmac('sha256', secret)
+      .update(`${trackId}:${exp}:${deviceId}`).digest('hex'));
+    return `/api/v1/stream/${trackId}?exp=${exp}&dev=${encodeURIComponent(deviceId)}&sig=${sig}`;
+  }
+
+  function validSigned(urlObj, trackId) {
+    const exp = Number(urlObj.searchParams.get('exp'));
+    const dev = urlObj.searchParams.get('dev') || '';
+    const sig = urlObj.searchParams.get('sig') || '';
+    if (!exp || exp < db.now()) return false;
+    const expected = auth.sha256(crypto.createHmac('sha256', secret)
+      .update(`${trackId}:${exp}:${dev}`).digest('hex'));
+    return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  }
+
+  async function handle(req, res) {
+    const urlObj = new URL(req.url, 'http://localhost');
+    const p = urlObj.pathname;
+    const method = req.method;
+
+    if (method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+        ...(cfg.allowOrigin ? { 'Access-Control-Allow-Origin': cfg.allowOrigin } : {}),
+      });
+      res.end();
+      return;
+    }
+
+    // 管理后台静态页：仅两个固定路径，不做目录遍历
+    if (p === '/admin' || p === '/admin/') {
+      res.writeHead(302, { Location: '/admin/index.html' });
+      res.end();
+      return;
+    }
+    if (p === '/admin/index.html' && method === 'GET') {
+      try {
+        const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'admin', 'index.html'));
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length, 'Cache-Control': 'no-cache' });
+        res.end(html);
+      } catch {
+        return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '管理后台文件缺失' } });
+      }
+      return;
+    }
+
+    if (p === '/api/v1/health') return sendJson(res, 200, { ok: true, time: db.now() });
+    if (p === '/api/v1/fingerprint') {
+      const der = crypto.createPublicKey(secret).export({ type: 'spki', format: 'der' });
+      const digest = crypto.createHash('sha256').update(der).digest('hex').toUpperCase().match(/.{1,4}/g).join(':');
+      return sendJson(res, 200, { publicUrl: cfg.publicUrl || '', fingerprint: digest, algorithm: 'SHA256-SPKI' });
+    }
+    if (p === '/api/v1/info') {
+      return sendJson(res, 200, {
+        name: 'MSP Music Server', apiVersion: 1, needsOwner: !db.ownerExists(),
+        tracks: db.trackCount(), version: require('../package.json').version, time: db.now(),
+      });
+    }
+
+    if (p === '/api/v1/auth/setup' && method === 'POST') {
+      if (db.ownerExists()) return sendJson(res, 409, { error: { code: 'E_ALREADY_SETUP', message: '服务器已初始化' } });
+      const body = await readBody(req);
+      const account = String(body.account || '').trim().toLowerCase();
+      if (!/^[a-z0-9_.-]{3,64}$/.test(account)) {
+        return sendJson(res, 400, { error: { code: 'E_BAD_ACCOUNT', message: '账号需 3-64 位字母数字或 _.-' } });
+      }
+      if (String(body.password || '').length < 8) {
+        return sendJson(res, 400, { error: { code: 'E_WEAK_PASSWORD', message: '密码至少 8 位' } });
+      }
+      const { hash, salt } = auth.hashPassword(body.password);
+      const user = db.createUser({
+        id: crypto.randomBytes(12).toString('hex'), account,
+        displayName: String(body.displayName || account).slice(0, 60),
+        passHash: hash, salt, role: 'owner',
+      });
+      db.writeAudit({ action: 'setup', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ok: true, account: user.account });
+    }
+
+    if (p === '/api/v1/auth/login' && method === 'POST') {
+      const body = await readBody(req);
+      const key = `${ip(req)}:${String(body.account || '')}`;
+      if (rateLimited(key)) {
+        db.writeAudit({ action: 'login', ip: ip(req), ua: req.headers['user-agent'], ok: false });
+        return sendJson(res, 429, { error: { code: 'E_TOO_MANY', message: '尝试次数过多，请 15 分钟后重试' } });
+      }
+      const tokens = auth.login(body.account, body.password, body.device, secret);
+      if (!tokens) {
+        noteFailure(key);
+        db.writeAudit({ action: 'login', ip: ip(req), ua: req.headers['user-agent'], ok: false });
+        return sendJson(res, 401, { error: { code: 'E_INVALID_CREDENTIALS', message: '账号或密码错误' } });
+      }
+      failures.delete(key);
+      const user = db.findUserByAccount(body.account);
+      db.writeAudit({ userId: user.id, action: 'login', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ...tokens, user: { id: user.id, account: user.account, role: user.role } });
+    }
+
+    if (p === '/api/v1/auth/refresh' && method === 'POST') {
+      const body = await readBody(req);
+      const tokens = auth.refresh(body.refresh_token, secret);
+      if (!tokens) return sendJson(res, 401, { error: { code: 'E_INVALID_REFRESH', message: '登录已过期，请重新登录' } });
+      return sendJson(res, 200, tokens);
+    }
+
+    const mStream = /^\/api\/v1\/stream\/([0-9a-f]{16})$/.exec(p);
+    if (mStream && method === 'GET') {
+      let ctx = auth.authenticate(req, secret);
+      if (!ctx && !validSigned(urlObj, mStream[1])) {
+        return sendJson(res, 401, { error: { code: 'E_UNAUTHORIZED', message: '需要登录' } });
+      }
+      const track = db.getTrack(mStream[1]);
+      if (!track) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '曲目不存在' } });
+      if (ctx) db.addHistory(ctx.user.id, track.track_key);
+      const status = stream.serveAudio(req, res, track.path, cfg.mediaDir);
+      if (status === 403) return sendJson(res, 403, { error: { code: 'E_PATH', message: '路径越界' } });
+      if (status === 404) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '文件不存在' } });
+      return;
+    }
+
+    const ctx = auth.authenticate(req, secret);
+    if (!ctx) return sendJson(res, 401, { error: { code: 'E_UNAUTHORIZED', message: '需要登录' } });
+    const user = ctx.user;
+
+    if (p === '/api/v1/auth/logout' && method === 'POST') {
+      db.revokeSession(ctx.session.id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/v1/me') {
+      return sendJson(res, 200, { id: user.id, account: user.account, role: user.role });
+    }
+    if (p === '/api/v1/devices') return sendJson(res, 200, { devices: db.listDevices(user.id) });
+
+    if (p === '/api/v1/library/tracks') {
+      return sendJson(res, 200, db.listTracks({
+        limit: urlObj.searchParams.get('limit'),
+        cursor: urlObj.searchParams.get('cursor') || '',
+        q: urlObj.searchParams.get('q') || '',
+      }));
+    }
+    if (p === '/api/v1/library/scan' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const count = library.scan(cfg.mediaDir);
+      broadcast('library:scan-progress', { done: true, count });
+      return sendJson(res, 200, { ok: true, count });
+    }
+
+    const mCover = /^\/api\/v1\/library\/cover\/([0-9a-f]{16})$/.exec(p);
+    if (mCover) {
+      const file = library.coverFile(db.getTrack(mCover[1]));
+      if (!file || !stream.sendFile(req, res, file, { mime: stream.MIME[path.extname(file).toLowerCase()] || 'image/jpeg', cache: true })) {
+        return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '没有封面' } });
+      }
+      return;
+    }
+    const mLrc = /^\/api\/v1\/library\/lrc\/([0-9a-f]{16})$/.exec(p);
+    if (mLrc) {
+      const file = library.lrcFile(db.getTrack(mLrc[1]));
+      if (!file || !stream.sendFile(req, res, file, { mime: 'text/plain; charset=utf-8' })) {
+        return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '没有歌词' } });
+      }
+      return;
+    }
+
+    const mUrl = /^\/api\/v1\/stream\/([0-9a-f]{16})\/url$/.exec(p);
+    if (mUrl && method === 'POST') {
+      if (!db.getTrack(mUrl[1])) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '曲目不存在' } });
+      return sendJson(res, 200, { url: signedUrl(mUrl[1], ctx.session.device_id, 60), expires_in: 60 });
+    }
+
+    if (p === '/api/v1/favorites') {
+      if (method === 'GET') return sendJson(res, 200, { tracks: db.listFavorites(user.id) });
+      if (method === 'POST') {
+        const body = await readBody(req);
+        db.addFavorite(user.id, String(body.trackId || ''));
+        return sendJson(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') {
+        const body = await readBody(req);
+        db.removeFavorite(user.id, String(body.trackId || ''));
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+    if (p === '/api/v1/history' && method === 'GET') {
+      return sendJson(res, 200, { tracks: db.listHistory(user.id) });
+    }
+
+    if (p === '/api/v1/providers') {
+      return sendJson(res, 200, {
+        providers: providerBroker.SUPPORTED.map((id) => ({
+          id, connected: db.credentialStatus(user.id, id),
+        })),
+      });
+    }
+
+    // ── 服务端在线搜歌代理（Cookie 留在服务端，不回传客户端） ──
+    const mProviderSearch = /^\/api\/v1\/providers\/([a-z0-9_.-]{1,40})\/search$/.exec(p);
+    if (mProviderSearch && method === 'GET') {
+      const provider = mProviderSearch[1];
+      const bucket = `${user.id}:${provider}`;
+      const rec = searchLimits.get(bucket) || { count: 0, reset: Date.now() + 60_000 };
+      if (rec.reset <= Date.now()) { rec.count = 0; rec.reset = Date.now() + 60_000; }
+      if (rec.count >= 30) return sendJson(res, 429, { error: { code: 'E_TOO_MANY', message: '搜索太频繁，请稍后再试' } });
+      rec.count += 1;
+      searchLimits.set(bucket, rec);
+      try {
+        const tracks = await providerBroker.search(
+          provider,
+          urlObj.searchParams.get('q') || '',
+          urlObj.searchParams.get('limit') || 30,
+          secret,
+          user.id
+        );
+        return sendJson(res, 200, { provider, tracks });
+      } catch (e) {
+        return sendJson(res, e.code === 'E_BAD_PROVIDER' ? 404 : 502, {
+          error: { code: e.code || 'E_PROVIDER', message: e.message || '音源请求失败' },
+        });
+      }
+    }
+
+    const mProviderResolve = /^\/api\/v1\/providers\/([a-z0-9_.-]{1,40})\/resolve$/.exec(p);
+    if (mProviderResolve && method === 'POST') {
+      const provider = mProviderResolve[1];
+      const body = await readBody(req);
+      try {
+        const result = await providerBroker.resolve(provider, body.id, secret, user.id, body);
+        db.writeAudit({ userId: user.id, action: `provider.resolve:${provider}`, ip: ip(req), ok: !!result.url });
+        return sendJson(res, 200, result);
+      } catch (e) {
+        return sendJson(res, e.code === 'E_BAD_PROVIDER' ? 404 : 502, {
+          error: { code: e.code || 'E_PROVIDER', message: e.message || '获取播放地址失败' },
+        });
+      }
+    }
+
+    const mProviderLyrics = /^\/api\/v1\/providers\/([a-z0-9_.-]{1,40})\/lyrics$/.exec(p);
+    if (mProviderLyrics && method === 'GET') {
+      const provider = mProviderLyrics[1];
+      try {
+        const result = await providerBroker.lyrics(provider, urlObj.searchParams.get('id') || '', secret, user.id);
+        return sendJson(res, 200, result);
+      } catch (e) {
+        return sendJson(res, e.code === 'E_BAD_PROVIDER' ? 404 : 502, {
+          error: { code: e.code || 'E_PROVIDER', message: e.message || '获取歌词失败' },
+        });
+      }
+    }
+    const mCred = /^\/api\/v1\/credentials\/([a-z0-9_.-]{1,40})(?:\/status)?$/.exec(p);
+    if (mCred) {
+      const provider = mCred[1];
+      if (p.endsWith('/status')) {
+        return sendJson(res, 200, { provider, connected: db.credentialStatus(user.id, provider) });
+      }
+      if (method === 'PUT') {
+        if (user.role === 'guest') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '访客不能导入凭据' } });
+        const body = await readBody(req);
+        const cookie = String(body.cookie || '').trim();
+        if (!cookie) return sendJson(res, 400, { error: { code: 'E_BAD_REQUEST', message: 'cookie 不能为空' } });
+        vault.put(secret, user.id, provider, cookie);
+        db.writeAudit({ userId: user.id, action: `credential.import:${provider}`, ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    if (p === '/api/v1/admin/users' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, { users: db.listUsers() });
+    }
+
+    if (p === '/api/v1/admin/overview' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, db.overview());
+    }
+
+    if (p === '/api/v1/admin/audit' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const limit = Math.max(1, Math.min(Number(urlObj.searchParams.get('limit')) || 50, 200));
+      return sendJson(res, 200, { items: db.queryAudit(limit) });
+    }
+
+    return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '接口不存在' } });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error('[gateway]', e && e.message);
+      try { sendJson(res, 500, { error: { code: 'E_INTERNAL', message: '服务器内部错误' } }); } catch {}
+    });
+  });
+
+  const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  server.on('upgrade', (req, socket) => {
+    const urlObj = new URL(req.url, 'http://localhost');
+    if (urlObj.pathname !== '/api/v1/ws' || !auth.authenticate(req, secret)) {
+      socket.destroy();
+      return;
+    }
+    const key = String(req.headers['sec-websocket-key'] || '');
+    if (!key) { socket.destroy(); return; }
+    const accept = crypto.createHash('sha1').update(key + GUID).digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\nConnection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    clients.add(socket);
+    broadcast('server:connected', { user: auth.authenticate(req, secret).user.account });
+    socket.on('data', (buf) => {
+      if (buf.length >= 2 && (buf[0] & 0x0f) === 0x08) { clients.delete(socket); socket.end(); }
+    });
+    socket.on('close', () => clients.delete(socket));
+    socket.on('error', () => clients.delete(socket));
+  });
+
+  return { server, broadcast, clients };
+}
+
+module.exports = { createGateway };

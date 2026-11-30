@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MSP Music 服务器管理</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#18181b;--muted:#71717a;--line:#e4e4e7;--accent:#2563eb;--danger:#dc2626;--ok:#16a34a}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+.wrap{max-width:1000px;margin:0 auto;padding:32px 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;margin-bottom:16px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 16px}
+.sub{color:var(--muted);font-size:13px;margin:0 0 24px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;margin-bottom:14px;background:#fff}
+button{padding:9px 16px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:8px;font:inherit;cursor:pointer}
+button.ghost{background:transparent;color:var(--fg);border-color:var(--line)}
+button:disabled{opacity:.5;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.metric{background:var(--bg);border-radius:8px;padding:14px}
+.metric b{display:block;font-size:24px;font-weight:600;margin-top:4px}
+.metric span{font-size:12px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;font-size:12px}
+.ok{color:var(--ok)}.bad{color:var(--danger)}
+.err{color:var(--danger);font-size:13px;min-height:20px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.hint{font-size:12px;color:var(--muted);margin-top:12px}
+code{background:var(--bg);padding:2px 6px;border-radius:4px;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="card" id="login">
+  <h1>MSP Music 服务器管理</h1>
+  <p class="sub">用 owner 账号登录，与普通客户端共用同一套账号体系。</p>
+  <label>账号</label><input id="account" autocomplete="username" placeholder="owner">
+  <label>密码</label><input id="password" type="password" autocomplete="current-password" placeholder="密码">
+  <div class="err" id="loginErr"></div>
+  <button id="loginBtn">登录</button>
+</div>
+
+<div id="main" style="display:none">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h1>概览</h1><p class="sub" id="serverInfo" style="margin:0"></p></div>
+      <button class="ghost" id="refreshBtn">刷新</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>运行状态</h2>
+    <div class="grid" id="metrics"></div>
+  </div>
+
+  <div class="card">
+    <h2>账号</h2>
+    <table><thead><tr><th>账号</th><th>显示名</th><th>角色</th><th>创建时间</th></tr></thead>
+    <tbody id="users"></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>最近审计</h2>
+    <table><thead><tr><th>时间</th><th>动作</th><th>IP</th><th>结果</th></tr></thead>
+    <tbody id="audit"></tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>服务器指纹</h2>
+    <p class="sub" id="fp">读取中…</p>
+    <p class="hint">客户端首次连接会记住这个指纹，变更时会拒绝连接。</p>
+  </div>
+</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem('msp_admin_token') || '';
+let refreshTimer = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { ...(opts.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }
+  });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { logout(); throw new Error('登录已过期'); }
+  if (!r.ok) throw new Error(data.error?.message || '请求失败 ' + r.status);
+  return data;
+}
+
+function logout() {
+  token = ''; sessionStorage.removeItem('msp_admin_token');
+  clearInterval(refreshTimer);
+  $('login').style.display = ''; $('main').style.display = 'none';
+}
+
+async function doLogin() {
+  $('loginErr').textContent = '';
+  $('loginBtn').disabled = true;
+  try {
+    const r = await fetch('/api/v1/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: $('account').value.trim(), password: $('password').value, device: 'admin-web' })
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error?.message || '登录失败');
+    token = d.access_token;
+    sessionStorage.setItem('msp_admin_token', token);
+    $('password').value = '';
+    await enter();
+  } catch (e) { $('loginErr').textContent = e.message; }
+  finally { $('loginBtn').disabled = false; }
+}
+
+function fmtTime(ts) {
+  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+async function load() {
+  const [ov, users, audit, info, fp] = await Promise.all([
+    api('/api/v1/admin/overview'),
+    api('/api/v1/admin/users'),
+    api('/api/v1/admin/audit?limit=12'),
+    api('/api/v1/info'),
+    api('/api/v1/fingerprint')
+  ]);
+
+  const items = [
+    ['曲目', ov.tracks], ['账号', ov.users], ['在线会话', ov.sessions],
+    ['收藏', ov.favorites], ['播放记录', ov.history], ['已存凭据', ov.credentials],
+    ['24h 失败登录', ov.failedLogins24h]
+  ];
+  $('metrics').innerHTML = items.map(([k, v]) =>
+    `<div class="metric"><span>${k}</span><b class="${k.includes('失败') && v > 0 ? 'bad' : ''}">${v ?? '-'}</b></div>`).join('');
+
+  $('users').innerHTML = users.users.map(u =>
+    `<tr><td>${u.account}</td><td>${u.display_name || '-'}</td><td>${u.role}</td><td>${fmtTime(u.created_at)}</td></tr>`).join('');
+
+  $('audit').innerHTML = (audit.items || []).map(a =>
+    `<tr><td>${fmtTime(a.ts)}</td><td>${a.action}</td><td>${a.ip || '-'}</td><td class="${a.ok ? 'ok' : 'bad'}">${a.ok ? '成功' : '失败'}</td></tr>`).join('');
+
+  $('serverInfo').textContent = `版本 ${info.version || '-'} · ${info.time ? '服务时间 ' + fmtTime(info.time) : ''}`;
+  $('fp').innerHTML = `<code>${fp.fingerprint || '-'}</code>`;
+}
+
+async function enter() {
+  $('login').style.display = 'none';
+  $('main').style.display = '';
+  try { await load(); }
+  catch (e) { $('loginErr').textContent = e.message; logout(); }
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => load().catch(() => {}), 30000);
+}
+
+$('loginBtn').onclick = doLogin;
+$('refreshBtn').onclick = () => load().catch(e => alert(e.message));
+$('password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+
+if (token) enter();
+</script>
+</body>
+</html>

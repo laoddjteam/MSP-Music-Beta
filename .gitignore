@@ -19,3 +19,9 @@ msp-server/.smoke*/
 # 自签名证书与签名后的安装包（不入库）
 build/*.pfx
 release/*-signed.exe
+
+# 飞牛打包产物与工具二进制
+fnos/*.fpk
+fnos/fnpack.exe
+fnos/fnpack-*.txt
+msp-server/.admin-test/

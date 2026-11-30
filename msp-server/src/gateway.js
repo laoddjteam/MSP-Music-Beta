@@ -110,6 +110,23 @@ function createGateway(cfg, secret) {
       return;
     }
 
+    // 管理后台静态页：仅两个固定路径，不做目录遍历
+    if (p === '/admin' || p === '/admin/') {
+      res.writeHead(302, { Location: '/admin/index.html' });
+      res.end();
+      return;
+    }
+    if (p === '/admin/index.html' && method === 'GET') {
+      try {
+        const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'admin', 'index.html'));
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length, 'Cache-Control': 'no-cache' });
+        res.end(html);
+      } catch {
+        return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '管理后台文件缺失' } });
+      }
+      return;
+    }
+
     if (p === '/api/v1/health') return sendJson(res, 200, { ok: true, time: db.now() });
     if (p === '/api/v1/fingerprint') {
       const der = crypto.createPublicKey(secret).export({ type: 'spki', format: 'der' });
@@ -119,7 +136,7 @@ function createGateway(cfg, secret) {
     if (p === '/api/v1/info') {
       return sendJson(res, 200, {
         name: 'MSP Music Server', apiVersion: 1, needsOwner: !db.ownerExists(),
-        tracks: db.trackCount(),
+        tracks: db.trackCount(), version: require('../package.json').version, time: db.now(),
       });
     }
 
@@ -332,6 +349,17 @@ function createGateway(cfg, secret) {
     if (p === '/api/v1/admin/users' && method === 'GET') {
       if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
       return sendJson(res, 200, { users: db.listUsers() });
+    }
+
+    if (p === '/api/v1/admin/overview' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, db.overview());
+    }
+
+    if (p === '/api/v1/admin/audit' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const limit = Math.max(1, Math.min(Number(urlObj.searchParams.get('limit')) || 50, 200));
+      return sendJson(res, 200, { items: db.queryAudit(limit) });
     }
 
     return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '接口不存在' } });

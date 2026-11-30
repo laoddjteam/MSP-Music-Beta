@@ -250,8 +250,22 @@ function queryAudit(limit = 100) {
     .all(Math.max(1, Math.min(Number(limit) || 100, 1000)));
 }
 
+/** 管理后台概览：一次性汇总统计，避免多次往返 */
+function overview() {
+  const one = (sql, ...args) => db.prepare(sql).get(...args).n;
+  return {
+    users: one('SELECT COUNT(*) AS n FROM users'),
+    tracks: one('SELECT COUNT(*) AS n FROM tracks'),
+    sessions: one('SELECT COUNT(*) AS n FROM sessions WHERE revoked_at IS NULL AND expires_at > ?', now()),
+    favorites: one('SELECT COUNT(*) AS n FROM favorites'),
+    history: one('SELECT COUNT(*) AS n FROM play_history'),
+    failedLogins24h: one("SELECT COUNT(*) AS n FROM audit WHERE action = 'login' AND ok = 0 AND ts > ?", now() - 86400),
+    credentials: one('SELECT COUNT(*) AS n FROM credentials'),
+  };
+}
+
 module.exports = {
-  init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers, queryAudit,
+  init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers, queryAudit, overview,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

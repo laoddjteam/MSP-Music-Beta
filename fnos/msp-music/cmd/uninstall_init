@@ -1,0 +1,3 @@
+#!/bin/sh
+# 卸载前：停止服务；数据留在 $TRIM_PKGVAR 供重装还原
+"$TRIM_APPDEST/cmd/main" stop 2>/dev/null || true
