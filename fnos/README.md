@@ -29,6 +29,25 @@ mspmusic-1.0.0.fpk
 
 早期版本误用 zip 格式，飞牛会提示「不是有效的 fpk 包」——现在已修正。
 
+## 官方开发文档
+
+- 开发指南：https://developer.fnnas.com/docs/guide/
+- 应用框架：https://developer.fnnas.com/docs/core-concepts/framework/
+- manifest 规范：https://developer.fnnas.com/docs/core-concepts/manifest/
+- fnpack CLI：https://developer.fnnas.com/docs/cli/fnpack/
+- 手把手教程：https://leelaa.cn/p/afppva.html
+
+标准开发流程：`fnpack create <appname>` → 改 manifest/config/cmd/wizard/app → `fnpack build` → `appcenter-cli install-fpk <file>`。本目录的 `build-fpk.cjs` 是 fnpack 不可用时按同一格式手写的等价实现。
+
+## 管理控制台功能
+
+- **概览**：曲目/账号/会话/收藏/凭据统计、审计日志、TOFU 指纹
+- **曲库与存储**：重新扫描、手动刮削、曲目列表与删除、媒体目录与磁盘占用
+- **用户与权限**：创建/删除用户、改角色（owner/member/guest）、重置密码、会话列表与撤销
+- **系统监控**：内存/磁盘用量、运行时间、WebSocket 客户端数、审计统计
+- **备份与恢复**：一键创建 tar.gz 备份（数据库+密钥 SHA256 校验）、下载、上传恢复
+- **设置**：SMTP、邮箱验证码、刮削来源与并发
+
 ## 安装
 
 1. 把 `mspmusic-1.0.0.fpk` 传到飞牛 NAS。

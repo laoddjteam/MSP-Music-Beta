@@ -12,6 +12,7 @@ const providerBroker = require('./provider-broker');
 const emailCode = require('./email-code');
 const settings = require('./settings');
 const scraper = require('./scraper');
+const backupApi = require('./backup');
 
 function createGateway(cfg, secret) {
   const clients = new Set();
@@ -119,11 +120,13 @@ function createGateway(cfg, secret) {
       res.end();
       return;
     }
-    if (p === '/admin/index.html' && method === 'GET') {
+    if ((p === '/admin/index.html' || p === '/admin/app.js') && method === 'GET') {
       try {
-        const html = require('fs').readFileSync(require('path').join(__dirname, '..', 'admin', 'index.html'));
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': html.length, 'Cache-Control': 'no-cache' });
-        res.end(html);
+        const isJs = p.endsWith('.js');
+        const buf = require('fs').readFileSync(require('path').join(__dirname, '..', 'admin', isJs ? 'app.js' : 'index.html'));
+        res.writeHead(200, { 'Content-Type': isJs ? 'application/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+          'Content-Length': buf.length, 'Cache-Control': 'no-cache' });
+        res.end(buf);
       } catch {
         return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '管理后台文件缺失' } });
       }
@@ -421,6 +424,138 @@ function createGateway(cfg, secret) {
     if (p === '/api/v1/admin/users' && method === 'GET') {
       if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
       return sendJson(res, 200, { users: db.listUsers() });
+    }
+
+    // ── 用户与权限管理 ──
+    if (p === '/api/v1/admin/users' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      const account = String(body.account || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!/^[a-z0-9_.-]{3,64}$/.test(account)) return sendJson(res, 400, { error: { code: 'E_BAD_ACCOUNT', message: '账号需 3-64 位字母数字或 _.-' } });
+      if (password.length < 8) return sendJson(res, 400, { error: { code: 'E_WEAK_PASSWORD', message: '密码至少 8 位' } });
+      if (db.findUserByAccount(account)) return sendJson(res, 409, { error: { code: 'E_EXISTS', message: '账号已存在' } });
+      const role = ['owner', 'member', 'guest'].includes(body.role) ? body.role : 'member';
+      const { hash, salt } = auth.hashPassword(password);
+      const created = db.createUser({ id: crypto.randomBytes(12).toString('hex'), account,
+        displayName: String(body.displayName || account).slice(0, 60), passHash: hash, salt, role });
+      db.writeAudit({ userId: user.id, action: 'user.create:' + account, ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ok: true, user: { id: created.id, account: created.account, role: created.role } });
+    }
+
+    const mUser = /^\/api\/v1\/admin\/users\/([0-9a-f]{24})$/.exec(p);
+    if (mUser) {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const target = db.findUserById(mUser[1]);
+      if (!target) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '用户不存在' } });
+      if (method === 'DELETE') {
+        if (target.role === 'owner' && db.ownerCount() <= 1) return sendJson(res, 400, { error: { code: 'E_LAST_OWNER', message: '不能删除最后一个管理员' } });
+        if (target.id === user.id) return sendJson(res, 400, { error: { code: 'E_SELF', message: '不能删除自己' } });
+        db.deleteUser(target.id);
+        db.writeAudit({ userId: user.id, action: 'user.delete:' + target.account, ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, { ok: true });
+      }
+      if (method === 'PATCH') {
+        const body = await readBody(req);
+        if (body.role) {
+          if (target.role === 'owner' && body.role !== 'owner' && db.ownerCount() <= 1) return sendJson(res, 400, { error: { code: 'E_LAST_OWNER', message: '不能降级最后一个管理员' } });
+          db.setUserRole(target.id, body.role);
+        }
+        if (body.password) {
+          if (String(body.password).length < 8) return sendJson(res, 400, { error: { code: 'E_WEAK_PASSWORD', message: '密码至少 8 位' } });
+          const { hash, salt } = auth.hashPassword(body.password);
+          db.updateUserPassword(target.id, hash, salt);
+          db.revokeAllSessions(target.id);
+        }
+        db.writeAudit({ userId: user.id, action: 'user.update:' + target.account, ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ── 系统监控 ──
+    if (p === '/api/v1/admin/system' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const os = require('os');
+      const total = os.totalmem(), free = os.freemem();
+      let disk = { total: 0, free: 0 };
+      try {
+        const { statfsSync } = require('fs');
+        const st = statfsSync(cfg.mediaDir);
+        disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize };
+      } catch {}
+      return sendJson(res, 200, {
+        ...db.systemStats(),
+        memory: { total, free, used: total - free },
+        disk,
+        uptime: process.uptime(),
+        node: process.version,
+        clients: clients.size,
+        time: db.now(),
+      });
+    }
+
+    if (p === '/api/v1/admin/sessions' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, { items: db.allSessions() });
+    }
+
+    if (p === '/api/v1/admin/sessions' && method === 'DELETE') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      db.revokeAllSessions(user.id); // 仅撤销自己的会话，全量撤销需逐用户调用
+      for (const u of db.listUsers()) db.revokeAllSessions(u.id);
+      db.writeAudit({ userId: user.id, action: 'sessions.revokeAll', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ── 曲库与存储管理 ──
+    if (p === '/api/v1/admin/tracks' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const limit = Math.min(Number(urlObj.searchParams.get('limit')) || 100, 200);
+      return sendJson(res, 200, { tracks: db.listRawTracks(limit), mediaDir: cfg.mediaDir });
+    }
+
+    if (p === '/api/v1/admin/tracks' && method === 'DELETE') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const body = await readBody(req);
+      const ok = db.deleteTrack(String(body.trackKey || ''));
+      db.writeAudit({ userId: user.id, action: 'track.delete', ip: ip(req), ua: req.headers['user-agent'], ok });
+      return sendJson(res, ok ? 200 : 404, { ok });
+    }
+
+    // ── 备份与恢复 ──
+    if (p === '/api/v1/admin/backups' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, { items: backupApi.list(cfg) });
+    }
+
+    if (p === '/api/v1/admin/backups' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      return sendJson(res, 200, backupApi.create(cfg));
+    }
+
+    const mBackup = /^\/api\/v1\/admin\/backups\/([A-Za-z0-9.\-]+)$/.exec(p);
+    if (mBackup && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const buf = backupApi.read(cfg, mBackup[1]);
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${mBackup[1]}"`, 'Content-Length': buf.length });
+      res.end(buf);
+      return;
+    }
+
+    if (p === '/api/v1/admin/restore' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 200 * 1024 * 1024) return sendJson(res, 413, { error: { code: 'E_TOO_LARGE', message: '备份文件过大' } });
+        chunks.push(chunk);
+      }
+      try {
+        const r = backupApi.restore(cfg, Buffer.concat(chunks));
+        db.writeAudit({ userId: user.id, action: 'backup.restore', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+        return sendJson(res, 200, r);
+      } catch (e) { return sendJson(res, 400, { error: { code: 'E_RESTORE', message: e.message } }); }
     }
 
     if (p === '/api/v1/admin/overview' && method === 'GET') {

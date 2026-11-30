@@ -1,13 +1,16 @@
 appname=mspmusic
 version=1.0.0
 display_name=MSP Music 服务器
-desc=本地优先的音乐服务器：曲库管理、Range 流播放、在线音源代理与 Web 管理后台。
+desc=本地优先的音乐服务器：曲库管理、Range 流播放、在线音源代理、邮箱验证码登录、全自动刮削与 Web 管理控制台。
 source=thirdparty
 platform=all
 install_dep_apps=nodejs_v22
 maintainer=sunji621
 maintainer_url=https://github.com/laoddjteam/MSP-Music-Beta
+distributor=MSP Music
+distributor_url=https://github.com/laoddjteam/MSP-Music-Beta
 os_min_version=1.0.0
+os_max_version=
 desktop_uidir=ui
 desktop_applaunchname=mspmusic.WebUI
 service_port=18753

@@ -8,6 +8,7 @@ try {
 }
 
 let db = null;
+let dbPath = '';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -93,6 +94,7 @@ PRAGMA user_version = 2;
 function init(cfg) {
   if (db) return db;
   db = new DatabaseSync(cfg.dbPath);
+  dbPath = cfg.dbPath;
   db.exec('PRAGMA journal_mode = WAL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
   db.exec(SCHEMA);
@@ -176,7 +178,62 @@ function findUserById(id) {
 }
 
 function listUsers() {
-  return db.prepare('SELECT id, account, display_name, role, created_at FROM users ORDER BY created_at').all();
+  return db.prepare(`SELECT id, account, display_name, role, email, email_verified, created_at
+                     FROM users ORDER BY created_at`).all();
+}
+function deleteUser(userId) {
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM favorites WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM play_history WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM credentials WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM email_codes WHERE email = (SELECT email FROM users WHERE id = ?)').run(userId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    db.exec('COMMIT');
+    return true;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+function setUserRole(userId, role) {
+  if (!['owner', 'member', 'guest'].includes(role)) throw new Error('无效角色');
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, userId);
+}
+function updateUserPassword(userId, hash, salt) {
+  db.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').run(hash, salt, userId);
+}
+function ownerCount() {
+  return Number(db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").get().n);
+}
+function deleteTrack(trackKey) {
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM favorites WHERE track_key = ?').run(trackKey);
+    db.prepare('DELETE FROM play_history WHERE track_key = ?').run(trackKey);
+    db.prepare('DELETE FROM tracks WHERE track_key = ?').run(trackKey);
+    db.exec('COMMIT');
+    return true;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+function allSessions() {
+  return db.prepare(`SELECT s.id, s.device_id, s.expires_at, s.revoked_at, u.account
+                     FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+                     ORDER BY s.expires_at DESC LIMIT 200`).all();
+}
+function systemStats() {
+  const one = (sql, ...a) => db.prepare(sql).get(...a);
+  return {
+    dbSize: fsExistsSize(dbPath) || 0,
+    tracks: one('SELECT COUNT(*) AS n FROM tracks').n,
+    users: one('SELECT COUNT(*) AS n FROM users').n,
+    activeSessions: one('SELECT COUNT(*) AS n FROM sessions WHERE revoked_at IS NULL AND expires_at > ?', now()).n,
+    totalSessions: one('SELECT COUNT(*) AS n FROM sessions').n,
+    credentials: one('SELECT COUNT(*) AS n FROM credentials').n,
+    auditTotal: one('SELECT COUNT(*) AS n FROM audit').n,
+    failures24h: one('SELECT COUNT(*) AS n FROM audit WHERE ok = 0 AND ts > ?', now() - 86400).n,
+  };
+}
+function fsExistsSize(p) {
+  try { return require('fs').statSync(p).size; } catch { return 0; }
 }
 
 function createSession(session) {
@@ -338,6 +395,7 @@ module.exports = {
   init, close, now, ownerExists, createUser, findUserByAccount, findUserById, listUsers, queryAudit, overview,
   getSetting, setSetting, listSettings, findUserByEmail, setUserEmail,
   getEmailCode, putEmailCode, bumpEmailCodeAttempts, deleteEmailCode, hasColumn, listRawTracks,
+  deleteUser, setUserRole, updateUserPassword, ownerCount, deleteTrack, allSessions, systemStats,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

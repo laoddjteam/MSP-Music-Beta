@@ -3,268 +3,136 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MSP Music 服务器管理</title>
+<title>MSP Music 服务器控制台</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#18181b;--muted:#71717a;--line:#e4e4e7;--accent:#2563eb;--danger:#dc2626;--ok:#16a34a}
+:root{--bg:#f5f6f8;--card:#fff;--fg:#18181b;--muted:#71717a;--line:#e4e4e7;--accent:#2563eb;--danger:#dc2626;--ok:#16a34a;--warn:#b45309}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
-.wrap{max-width:1000px;margin:0 auto;padding:32px 20px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px;margin-bottom:16px}
-h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 16px}
-.sub{color:var(--muted);font-size:13px;margin:0 0 24px}
-label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
-input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;margin-bottom:14px;background:#fff}
-button{padding:9px 16px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:8px;font:inherit;cursor:pointer}
+.top{background:var(--card);border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:5}
+.top h1{font-size:16px;margin:0;font-weight:600}
+.top .meta{font-size:12px;color:var(--muted)}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 20px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px;margin-bottom:16px}
+h2{font-size:15px;margin:0 0 14px}h3{font-size:13px;margin:18px 0 10px;color:var(--muted)}
+.sub{color:var(--muted);font-size:13px;margin:0 0 16px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+input,select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font:inherit;margin-bottom:12px;background:#fff;color:var(--fg)}
+button{padding:8px 14px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:8px;font:inherit;cursor:pointer}
 button.ghost{background:transparent;color:var(--fg);border-color:var(--line)}
-button:disabled{opacity:.5;cursor:default}
+button.danger{background:transparent;color:var(--danger);border-color:var(--danger)}
+button:disabled{opacity:.5;cursor:default}button.sm{padding:4px 9px;font-size:12px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.tab{padding:10px 16px;background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);cursor:pointer;font-size:14px;border-radius:0}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.pane{display:none}.pane.active{display:block}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .metric{background:var(--bg);border-radius:8px;padding:14px}
-.metric b{display:block;font-size:24px;font-weight:600;margin-top:4px}
+.metric b{display:block;font-size:22px;font-weight:600;margin-top:3px}
 .metric span{font-size:12px;color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);vertical-align:middle}
 th{color:var(--muted);font-weight:500;font-size:12px}
-.ok{color:var(--ok)}.bad{color:var(--danger)}
-.err{color:var(--danger);font-size:13px;min-height:20px}
+.ok{color:var(--ok)}.bad{color:var(--danger)}.warn{color:var(--warn)}
+.err{color:var(--danger);font-size:13px;min-height:18px;margin:6px 0}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.hint{font-size:12px;color:var(--muted);margin-top:12px}
-code{background:var(--bg);padding:2px 6px;border-radius:4px;font-size:12px}
+.hint{font-size:12px;color:var(--muted);margin-top:10px}
+code{background:var(--bg);padding:2px 6px;border-radius:4px;font-size:12px;word-break:break-all}
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0 16px}
-label.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);margin:8px 0}
+label.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);margin:7px 0}
 label.check input{width:auto;margin:0}
-.msg{font-size:13px;margin-top:10px;min-height:18px}
+.msg{font-size:13px;margin-top:8px;min-height:18px}
+.bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--accent)}
+.login-box{max-width:420px;margin:12vh auto}
+.login-box h1{font-size:20px;margin:0 0 6px;text-align:center}
 </style>
 </head>
 <body>
-<div class="wrap">
-<div class="card" id="login">
-  <h1>MSP Music 服务器管理</h1>
-  <p class="sub">用 owner 账号登录，与普通客户端共用同一套账号体系。</p>
-  <label>账号</label><input id="account" autocomplete="username" placeholder="owner">
-  <label>密码</label><input id="password" type="password" autocomplete="current-password" placeholder="密码">
-  <div class="err" id="loginErr"></div>
-  <button id="loginBtn">登录</button>
-</div>
-
-<div id="main" style="display:none">
-  <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <div><h1>概览</h1><p class="sub" id="serverInfo" style="margin:0"></p></div>
-      <button class="ghost" id="refreshBtn">刷新</button>
+<div id="loginWrap" class="wrap">
+  <div class="card login-box">
+    <h1>MSP Music 控制台</h1><p class="sub" style="text-align:center">服务器管理登录</p>
+    <label>账号</label><input id="account" autocomplete="username" placeholder="owner">
+    <label>密码</label><input id="password" type="password" autocomplete="current-password">
+    <div class="err" id="loginErr"></div>
+    <button id="loginBtn" style="width:100%">登录</button>
+    <p class="hint" style="text-align:center">也可使用邮箱验证码登录</p>
+    <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">
+      <label>邮箱</label><input id="mailEmail" placeholder="your@email.com">
+      <div class="row"><input id="mailCode" placeholder="6 位验证码" style="flex:1;margin:0"><button class="ghost" id="sendCodeBtn">发验证码</button></div>
+      <button id="mailLoginBtn" style="width:100%;margin-top:10px">邮箱登录</button>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>运行状态</h2>
-    <div class="grid" id="metrics"></div>
-  </div>
-
-  <div class="card">
-    <h2>账号</h2>
-    <table><thead><tr><th>账号</th><th>显示名</th><th>角色</th><th>创建时间</th></tr></thead>
-    <tbody id="users"></tbody></table>
-  </div>
-
-  <div class="card">
-    <h2>最近审计</h2>
-    <table><thead><tr><th>时间</th><th>动作</th><th>IP</th><th>结果</th></tr></thead>
-    <tbody id="audit"></tbody></table>
-  </div>
-
-  <div class="card">
-    <h2>设置 · 邮箱验证码</h2>
-    <p class="sub" style="margin-bottom:18px">开启后，客户端可用「邮箱 + 验证码」登录。用户需先在客户端绑定邮箱。</p>
-    <div class="form-grid">
-      <div><label>启用邮箱登录</label><label class="check"><input type="checkbox" id="smtpEnabled"> 启用</label></div>
-      <div><label>SMTP 主机</label><input id="smtpHost" placeholder="smtp.example.com"></div>
-      <div><label>端口</label><input id="smtpPort" placeholder="587"></div>
-      <div><label>发件邮箱 / 用户名</label><input id="smtpUser" placeholder="noreply@example.com"></div>
-      <div><label>密码 / 授权码</label><input id="smtpPassword" type="password" placeholder="留空表示不修改"></div>
-      <div><label>SSL（465 端口勾选）</label><label class="check"><input type="checkbox" id="smtpSecure"> 使用 SSL</label></div>
-      <div><label>内网明文（仅可信网络）</label><label class="check"><input type="checkbox" id="smtpAllowPlain"> 不要求 STARTTLS</label></div>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <button id="saveMailBtn">保存邮箱设置</button>
-      <button class="ghost" id="testMailBtn">发送测试邮件</button>
-      <input id="testMailTo" placeholder="收件邮箱" style="width:200px;margin:0">
-    </div>
-    <div class="msg" id="mailMsg"></div>
-  </div>
-
-  <div class="card">
-    <h2>设置 · 歌曲搜刮</h2>
-    <p class="sub" style="margin-bottom:18px">扫描后自动从在线源补全标题、歌手、专辑、封面与歌词，写回曲库。</p>
-    <div class="form-grid">
-      <div><label>来源优先级（逗号分隔）</label><input id="scrapeSources" placeholder="qq,netease,musicbrainz,lrclib"></div>
-      <div><label>并发数（1-8）</label><input id="scrapeConcurrency" placeholder="2"></div>
-    </div>
-    <label class="check"><input type="checkbox" id="scrapeEnabled"> 启用搜刮</label>
-    <label class="check"><input type="checkbox" id="scrapeCover"> 下载封面</label>
-    <label class="check"><input type="checkbox" id="scrapeLyrics"> 下载歌词</label>
-    <label class="check"><input type="checkbox" id="scrapeAutoOnScan"> 扫描后自动刮削</label>
-    <div class="row" style="margin-top:12px">
-      <button id="saveScrapeBtn">保存搜刮设置</button>
-      <button class="ghost" id="scrapeBtn">立即刮削 50 首</button>
-    </div>
-    <div class="msg" id="scrapeMsg"></div>
-  </div>
-
-  <div class="card">
-    <h2>服务器指纹</h2>
-    <p class="sub" id="fp">读取中…</p>
-    <p class="hint">客户端首次连接会记住这个指纹，变更时会拒绝连接。</p>
   </div>
 </div>
+<div id="app" style="display:none">
+  <div class="top"><h1>MSP Music 服务器控制台</h1><div class="meta"><span id="topStatus"></span>　<button class="ghost sm" id="logoutBtn">退出</button></div></div>
+  <div class="wrap">
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-pane="overview">概览</button>
+      <button class="tab" data-pane="library">曲库与存储</button>
+      <button class="tab" data-pane="users">用户与权限</button>
+      <button class="tab" data-pane="system">系统监控</button>
+      <button class="tab" data-pane="backup">备份与恢复</button>
+      <button class="tab" data-pane="settings">设置</button>
+    </div>
+    <div class="pane active" id="pane-overview">
+      <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">运行状态</h2><button class="ghost sm" id="refreshBtn">刷新</button></div>
+        <p class="sub" id="serverInfo" style="margin:8px 0 18px"></p><div class="grid" id="metrics"></div></div>
+      <div class="card"><h2>最近审计</h2><table><thead><tr><th>时间</th><th>动作</th><th>IP</th><th>结果</th></tr></thead><tbody id="audit"></tbody></table></div>
+      <div class="card"><h2>服务器指纹</h2><p class="sub" id="fp">读取中…</p><p class="hint">客户端首次连接会记住指纹，变更后拒绝连接。</p></div>
+    </div>
+    <div class="pane" id="pane-library">
+      <div class="card"><h2>存储与扫描</h2><p class="sub" id="mediaInfo"></p>
+        <div class="row"><button id="scanBtn">重新扫描</button><button class="ghost" id="scrapeNowBtn">刮削缺失曲目</button></div><div class="msg" id="libMsg"></div></div>
+      <div class="card"><h2>曲目列表</h2>
+        <div class="row" style="margin-bottom:12px"><input id="trackSearch" placeholder="搜索标题/歌手/专辑" style="flex:1;margin:0"><button class="ghost" id="trackSearchBtn">搜索</button></div>
+        <table><thead><tr><th>标题</th><th>歌手</th><th>专辑</th><th>时长</th><th></th></tr></thead><tbody id="tracks"></tbody></table><p class="hint" id="trackCount"></p></div>
+    </div>
+    <div class="pane" id="pane-users">
+      <div class="card"><h2>新建用户</h2><div class="form-grid">
+        <div><label>账号</label><input id="newAccount" placeholder="3-64 位小写字母数字"></div>
+        <div><label>显示名</label><input id="newDisplay" placeholder="可选"></div>
+        <div><label>密码</label><input id="newPassword" type="password" placeholder="至少 8 位"></div>
+        <div><label>角色</label><select id="newRole"><option value="member">member</option><option value="guest">guest</option><option value="owner">owner</option></select></div>
+      </div><button id="createUserBtn">创建用户</button><div class="msg" id="userMsg"></div></div>
+      <div class="card"><h2>用户列表</h2><table><thead><tr><th>账号</th><th>显示名</th><th>邮箱</th><th>角色</th><th>创建</th><th>操作</th></tr></thead><tbody id="users"></tbody></table></div>
+      <div class="card"><h2>会话管理</h2><table><thead><tr><th>账号</th><th>设备</th><th>到期</th><th>状态</th></tr></thead><tbody id="sessions"></tbody></table>
+        <div style="margin-top:12px"><button class="danger" id="revokeAllBtn">撤销所有会话</button></div></div>
+    </div>
+    <div class="pane" id="pane-system">
+      <div class="card"><h2>资源使用</h2><div class="grid" id="sysMetrics"></div>
+        <h3>内存</h3><div class="bar"><i id="memBar" style="width:0"></i></div><p class="hint" id="memText"></p>
+        <h3>磁盘（媒体目录）</h3><div class="bar"><i id="diskBar" style="width:0"></i></div><p class="hint" id="diskText"></p></div>
+      <div class="card"><h2>运行信息</h2><table><tbody id="runtime"></tbody></table></div>
+    </div>
+    <div class="pane" id="pane-backup">
+      <div class="card"><h2>创建备份</h2><p class="sub">包含数据库与主密钥，密钥权限 0600。请离线妥善保存。</p>
+        <button id="createBackupBtn">立即备份</button><div class="msg" id="backupMsg"></div></div>
+      <div class="card"><h2>备份列表</h2><table><thead><tr><th>文件</th><th>大小</th><th>时间</th><th>操作</th></tr></thead><tbody id="backups"></tbody></table></div>
+      <div class="card"><h2>从备份恢复</h2><p class="sub">会覆盖当前数据库与密钥，恢复后建议重启服务。</p>
+        <input type="file" id="restoreFile" accept=".tar.gz,.gz"><button class="danger" id="restoreBtn">恢复</button><div class="msg" id="restoreMsg"></div></div>
+    </div>
+    <div class="pane" id="pane-settings">
+      <div class="card"><h2>邮箱验证码</h2><p class="sub">开启后客户端可用「邮箱 + 验证码」登录。</p><div class="form-grid">
+        <div><label>启用</label><label class="check"><input type="checkbox" id="smtpEnabled"> 启用邮箱登录</label></div>
+        <div><label>SMTP 主机</label><input id="smtpHost" placeholder="smtp.example.com"></div>
+        <div><label>端口</label><input id="smtpPort" placeholder="587"></div>
+        <div><label>发件邮箱 / 用户名</label><input id="smtpUser"></div>
+        <div><label>密码 / 授权码</label><input id="smtpPassword" type="password" placeholder="留空表示不修改"></div>
+        <div><label>SSL（465）</label><label class="check"><input type="checkbox" id="smtpSecure"> 使用 SSL</label></div>
+        <div><label>内网明文</label><label class="check"><input type="checkbox" id="smtpAllowPlain"> 不要求 STARTTLS</label></div>
+      </div><div class="row"><button id="saveMailBtn">保存</button><button class="ghost" id="testMailBtn">发送测试邮件</button><input id="testMailTo" placeholder="收件邮箱" style="width:200px;margin:0"></div><div class="msg" id="mailMsg"></div></div>
+      <div class="card"><h2>歌曲搜刮</h2><div class="form-grid">
+        <div><label>来源优先级</label><input id="scrapeSources" placeholder="qq,netease,musicbrainz,lrclib"></div>
+        <div><label>并发数 1-8</label><input id="scrapeConcurrency"></div>
+      </div>
+        <label class="check"><input type="checkbox" id="scrapeEnabled"> 启用搜刮</label>
+        <label class="check"><input type="checkbox" id="scrapeCover"> 下载封面</label>
+        <label class="check"><input type="checkbox" id="scrapeLyrics"> 下载歌词</label>
+        <label class="check"><input type="checkbox" id="scrapeAutoOnScan"> 扫描后自动刮削</label>
+        <div class="row" style="margin-top:10px"><button id="saveScrapeBtn">保存</button></div><div class="msg" id="scrapeMsg"></div></div>
+    </div>
+  </div>
 </div>
-
-<script>
-const $ = id => document.getElementById(id);
-let token = sessionStorage.getItem('msp_admin_token') || '';
-let refreshTimer = null;
-
-async function api(path, opts = {}) {
-  const r = await fetch(path, {
-    ...opts,
-    headers: { ...(opts.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }
-  });
-  const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { logout(); throw new Error('登录已过期'); }
-  if (!r.ok) throw new Error(data.error?.message || '请求失败 ' + r.status);
-  return data;
-}
-
-function logout() {
-  token = ''; sessionStorage.removeItem('msp_admin_token');
-  clearInterval(refreshTimer);
-  $('login').style.display = ''; $('main').style.display = 'none';
-}
-
-async function doLogin() {
-  $('loginErr').textContent = '';
-  $('loginBtn').disabled = true;
-  try {
-    const r = await fetch('/api/v1/auth/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account: $('account').value.trim(), password: $('password').value, device: 'admin-web' })
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error?.message || '登录失败');
-    token = d.access_token;
-    sessionStorage.setItem('msp_admin_token', token);
-    $('password').value = '';
-    await enter();
-  } catch (e) { $('loginErr').textContent = e.message; }
-  finally { $('loginBtn').disabled = false; }
-}
-
-function fmtTime(ts) {
-  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
-}
-
-async function load() {
-  const [ov, users, audit, info, fp, cfg] = await Promise.all([
-    api('/api/v1/admin/overview'),
-    api('/api/v1/admin/users'),
-    api('/api/v1/admin/audit?limit=12'),
-    api('/api/v1/info'),
-    api('/api/v1/fingerprint'),
-    api('/api/v1/admin/settings')
-  ]);
-
-  const sm = cfg.smtp;
-  $('smtpEnabled').checked = sm.enabled;
-  $('smtpHost').value = sm.host || '';
-  $('smtpPort').value = sm.port || 587;
-  $('smtpUser').value = sm.user || '';
-  $('smtpSecure').checked = sm.secure;
-  $('smtpAllowPlain').checked = !!sm.allowPlain;
-  const sc = cfg.scrape;
-  $('scrapeEnabled').checked = sc.enabled;
-  $('scrapeSources').value = sc.sources || '';
-  $('scrapeConcurrency').value = sc.concurrency || 2;
-  $('scrapeCover').checked = sc.cover;
-  $('scrapeLyrics').checked = sc.lyrics;
-  $('scrapeAutoOnScan').checked = sc.autoOnScan;
-
-  const items = [
-    ['曲目', ov.tracks], ['账号', ov.users], ['在线会话', ov.sessions],
-    ['收藏', ov.favorites], ['播放记录', ov.history], ['已存凭据', ov.credentials],
-    ['24h 失败登录', ov.failedLogins24h]
-  ];
-  $('metrics').innerHTML = items.map(([k, v]) =>
-    `<div class="metric"><span>${k}</span><b class="${k.includes('失败') && v > 0 ? 'bad' : ''}">${v ?? '-'}</b></div>`).join('');
-
-  $('users').innerHTML = users.users.map(u =>
-    `<tr><td>${u.account}</td><td>${u.display_name || '-'}</td><td>${u.role}</td><td>${fmtTime(u.created_at)}</td></tr>`).join('');
-
-  $('audit').innerHTML = (audit.items || []).map(a =>
-    `<tr><td>${fmtTime(a.ts)}</td><td>${a.action}</td><td>${a.ip || '-'}</td><td class="${a.ok ? 'ok' : 'bad'}">${a.ok ? '成功' : '失败'}</td></tr>`).join('');
-
-  $('serverInfo').textContent = `版本 ${info.version || '-'} · ${info.time ? '服务时间 ' + fmtTime(info.time) : ''}`;
-  $('fp').innerHTML = `<code>${fp.fingerprint || '-'}</code>`;
-}
-
-async function enter() {
-  $('login').style.display = 'none';
-  $('main').style.display = '';
-  try { await load(); }
-  catch (e) { $('loginErr').textContent = e.message; logout(); }
-  clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => load().catch(() => {}), 30000);
-}
-
-$('loginBtn').onclick = doLogin;
-$('refreshBtn').onclick = () => load().catch(e => alert(e.message));
-$('password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-
-$('saveMailBtn').onclick = async () => {
-  const body = { smtp: {
-    enabled: $('smtpEnabled').checked, host: $('smtpHost').value.trim(),
-    port: $('smtpPort').value.trim(), user: $('smtpUser').value.trim(),
-    secure: $('smtpSecure').checked, allowPlain: $('smtpAllowPlain').checked, from: $('smtpUser').value.trim(),
-  }};
-  if ($('smtpPassword').value) body.smtp.password = $('smtpPassword').value;
-  try {
-    await api('/api/v1/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    $('smtpPassword').value = '';
-    $('mailMsg').textContent = '已保存'; $('mailMsg').style.color = 'var(--ok)';
-  } catch (e) { $('mailMsg').textContent = e.message; $('mailMsg').style.color = 'var(--danger)'; }
-};
-
-$('testMailBtn').onclick = async () => {
-  $('mailMsg').textContent = '发送中…';
-  try {
-    await api('/api/v1/admin/mail/test', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: $('testMailTo').value.trim() }) });
-    $('mailMsg').textContent = '测试邮件已发送'; $('mailMsg').style.color = 'var(--ok)';
-  } catch (e) { $('mailMsg').textContent = e.message; $('mailMsg').style.color = 'var(--danger)'; }
-};
-
-$('saveScrapeBtn').onclick = async () => {
-  const body = { scrape: {
-    enabled: $('scrapeEnabled').checked, sources: $('scrapeSources').value.trim(),
-    concurrency: $('scrapeConcurrency').value.trim(), cover: $('scrapeCover').checked,
-    lyrics: $('scrapeLyrics').checked, autoOnScan: $('scrapeAutoOnScan').checked,
-  }};
-  try {
-    await api('/api/v1/admin/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    $('scrapeMsg').textContent = '已保存'; $('scrapeMsg').style.color = 'var(--ok)';
-  } catch (e) { $('scrapeMsg').textContent = e.message; $('scrapeMsg').style.color = 'var(--danger)'; }
-};
-
-$('scrapeBtn').onclick = async () => {
-  $('scrapeBtn').disabled = true;
-  $('scrapeMsg').textContent = '正在刮削，可能需要几分钟…';
-  try {
-    const r = await api('/api/v1/library/scrape', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"limit":50}' });
-    $('scrapeMsg').textContent = `完成：成功 ${r.success} / 失败 ${r.failed} / 共 ${r.total}`;
-    $('scrapeMsg').style.color = 'var(--ok)';
-    load().catch(() => {});
-  } catch (e) { $('scrapeMsg').textContent = e.message; $('scrapeMsg').style.color = 'var(--danger)'; }
-  finally { $('scrapeBtn').disabled = false; }
-};
-
-if (token) enter();
-</script>
+<script src="/admin/app.js"></script>
 </body>
 </html>
