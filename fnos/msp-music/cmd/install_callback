@@ -1,14 +1,5 @@
-#!/bin/sh
-# 安装后：初始化数据目录与 owner 账号（密码由安装向导提供）
-set -e
-NODE_ROOT="/var/apps/nodejs_v22/target/bin"
-[ -d "$NODE_ROOT" ] && export PATH="$NODE_ROOT:$PATH"
-APPDIR="${TRIM_APPDEST:-/var/apps/mspmusic}"
-RUNDIR="${TRIM_PKGVAR:-$APPDIR/var}"
-DATA="$RUNDIR/data"
-mkdir -p "$DATA" "$RUNDIR/music"
-if [ -n "${wizard_account:-}" ] && [ -n "${wizard_password:-}" ]; then
-  cd "$APPDIR/app/server" || exit 1
-  "${TRIM_NODE_BIN:-node}" bin/setup.js \
-    --account "$wizard_account" --password "$wizard_password" >>"$RUNDIR/setup.log" 2>&1 || true
-fi
+#!/bin/bash
+
+### This script is called after the user installs the application.
+
+exit 0

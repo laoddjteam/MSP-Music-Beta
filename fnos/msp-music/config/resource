@@ -1,4 +1,14 @@
 {
-  "data-share": { "shares": [{ "name": "mspmusic/music" }] },
-  "api-scope": []
+  "data-share": {
+    "shares": [
+      {
+        "name": "mspmusic",
+        "permission": { "rw": ["mspmusic"] }
+      },
+      {
+        "name": "mspmusic/music",
+        "permission": { "rw": ["mspmusic"] }
+      }
+    ]
+  }
 }

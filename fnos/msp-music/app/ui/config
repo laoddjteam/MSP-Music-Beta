@@ -1,8 +1,9 @@
 {
-  "url": {
-    "mspmusic.WebUI": {
+  ".url": {
+    "mspmusic.Application": {
       "title": "MSP Music 服务器",
-      "icon": "images/icon_{0}.png",
+      "desc": "本地优先的音乐服务器：曲库管理、在线播放、Web 管理后台。",
+      "icon": "images/icon_256.png",
       "type": "url",
       "protocol": "http",
       "port": "18753",

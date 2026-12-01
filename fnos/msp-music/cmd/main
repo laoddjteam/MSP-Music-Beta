@@ -15,8 +15,33 @@ PIDFILE="$RUNDIR/msp-server.pid"
 LOGFILE="$RUNDIR/msp-server.log"
 PORT="${TRIM_SERVICE_PORT:-18753}"
 MEDIA="${TRIM_DATA_SHARE_PATHS:-$RUNDIR/music}"
+SRVDIR="$APPDIR/target/server"
+ETCDIR="${TRIM_PKGETC:-$APPDIR/etc}"
 
 mkdir -p "$RUNDIR"
+
+# 首次启动自动初始化：优先使用安装向导答案，否则生成随机密码
+ensure_setup() {
+  [ -f "$RUNDIR/data/server.key" ] && return 0
+  W_ACC=""; W_PWD=""
+  # 1) 安装向导答案（fnOS 写入 etc/installer-variables，KEY=VALUE）
+  if [ -f "$ETCDIR/installer-variables" ]; then
+    . "$ETCDIR/installer-variables" 2>/dev/null
+    W_ACC="${WIZARD_ACCOUNT:-$TRIM_WIZARD_ACCOUNT}"
+    W_PWD="${WIZARD_PASSWORD:-$TRIM_WIZARD_PASSWORD}"
+  fi
+  # 2) 环境变量兜底
+  [ -z "$W_ACC" ] && W_ACC="${TRIM_WIZARD_ACCOUNT:-owner}"
+  if [ -z "$W_PWD" ]; then
+    W_PWD="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 14)Aa1!"
+    printf '初始管理员账号：%s\n初始密码：%s\n（请登录后立即修改密码，并删除本文件）\n' "$W_ACC" "$W_PWD" \
+      > "$RUNDIR/INITIAL_PASSWORD.txt"
+    chmod 600 "$RUNDIR/INITIAL_PASSWORD.txt"
+    echo "[msp-main] 未从向导获取密码，已生成随机密码写入 $RUNDIR/INITIAL_PASSWORD.txt"
+  fi
+  ( cd "$SRVDIR" && MSP_DATA_DIR="$RUNDIR/data" MSP_MEDIA_DIR="$MEDIA" \
+      "$NODE_BIN" bin/setup.js --account "$W_ACC" --password "$W_PWD" >>"$LOGFILE" 2>&1 )
+}
 
 find_pid() {
   [ -f "$PIDFILE" ] || return 1
@@ -33,7 +58,8 @@ case "$1" in
       echo "already running"
       exit 0
     fi
-    cd "$APPDIR/app/server" || exit 1
+    ensure_setup
+    cd "$SRVDIR" || exit 1
     MSP_HOST=127.0.0.1 MSP_PORT="$PORT" \
     MSP_DATA_DIR="$RUNDIR/data" MSP_MEDIA_DIR="$MEDIA" \
       "$NODE_BIN" src/index.js >>"$LOGFILE" 2>&1 &
