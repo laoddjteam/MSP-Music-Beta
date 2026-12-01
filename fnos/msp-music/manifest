@@ -15,4 +15,3 @@ service_port          = 18753
 checkport             = true
 ctl_stop              = true
 changelog             = 首个版本：服务器 Web 管理后台与音乐流服务。
-checksum              = __CHECKSUM__

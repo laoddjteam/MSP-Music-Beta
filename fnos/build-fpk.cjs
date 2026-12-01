@@ -45,10 +45,13 @@ async function build() {
   await tar.c({ gzip: true, file: appTgz, cwd: path.join(root, 'app'), portable: true }, ['ui', 'server']);
 
   // 2) manifest：注入 checksum = app.tgz 的 MD5（fnOS 安装时校验，缺失会报"应用包格式不符合系统版本要求"）
+  //    manifest 源文件不含 checksum 行（fnpack build 会自行计算），自打包时在此追加。
   const crypto = require('crypto');
   const md5 = crypto.createHash('md5').update(fs.readFileSync(appTgz)).digest('hex');
-  const manifest = fs.readFileSync(path.join(root, 'manifest'), 'utf8')
-    .replace('__CHECKSUM__', md5);
+  const src = fs.readFileSync(path.join(root, 'manifest'), 'utf8');
+  const manifest = src.includes('__CHECKSUM__')
+    ? src.replace('__CHECKSUM__', md5)
+    : `${src.trimEnd()}\nchecksum              = ${md5}\n`;
   fs.writeFileSync(path.join(staging, 'manifest'), manifest);
 
   // 3) 顶层文件：图标 / cmd / config / wizard
