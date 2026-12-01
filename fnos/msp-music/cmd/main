@@ -82,7 +82,8 @@ case "$1" in
     ensure_setup
     cd "$SRVDIR" || exit 1
     # setsid + nohup：脱离启动会话，防止 SSH/父进程退出时服务被杀
-    MSP_HOST=127.0.0.1 MSP_PORT="$PORT" \
+    # 监听 0.0.0.0：供局域网/桌面入口直接访问（应用自带登录鉴权）
+    MSP_HOST="${TRIM_SERVICE_HOST:-0.0.0.0}" MSP_PORT="$PORT" \
     MSP_DATA_DIR="$RUNDIR/data" MSP_MEDIA_DIR="$MEDIA" \
       setsid nohup "$NODE_BIN" src/index.js >>"$LOGFILE" 2>&1 </dev/null &
     echo $! > "$PIDFILE"
