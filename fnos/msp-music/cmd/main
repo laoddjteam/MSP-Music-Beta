@@ -11,14 +11,35 @@ if [ -d "$NODE_ROOT" ]; then
   export PATH="$NODE_ROOT:$PATH"
 fi
 NODE_BIN="${TRIM_NODE_BIN:-node}"
-PIDFILE="$RUNDIR/msp-server.pid"
-LOGFILE="$RUNDIR/msp-server.log"
 PORT="${TRIM_SERVICE_PORT:-18753}"
-MEDIA="${TRIM_DATA_SHARE_PATHS:-$RUNDIR/music}"
-SRVDIR="$APPDIR/target/server"
 ETCDIR="${TRIM_PKGETC:-$APPDIR/etc}"
 
-mkdir -p "$RUNDIR"
+# 服务代码目录解析：
+#   运行时（GUI 启用/自启）TRIM_APPDEST=/vol1/@appcenter/<app>，代码直接在 $APPDIR/server
+#   程序目录（/var/apps/<app>）里则多一层 target/
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+PROGDIR="$(dirname "$(dirname "$SELF")")"
+if [ -d "$APPDIR/server" ]; then
+  SRVDIR="$APPDIR/server"
+elif [ -d "$APPDIR/target/server" ]; then
+  SRVDIR="$APPDIR/target/server"
+elif [ -d "$PROGDIR/server" ]; then
+  SRVDIR="$PROGDIR/server"
+else
+  SRVDIR="$PROGDIR/target/server"
+fi
+
+# 可写数据目录：TRIM_PKGVAR 优先，不可写则回退到程序目录 var
+if ! mkdir -p "$RUNDIR" 2>/dev/null || [ ! -w "$RUNDIR" ]; then
+  RUNDIR="$PROGDIR/var"
+  mkdir -p "$RUNDIR" 2>/dev/null || RUNDIR="$(dirname "$SRVDIR")/var"
+  mkdir -p "$RUNDIR" 2>/dev/null
+fi
+PIDFILE="$RUNDIR/msp-server.pid"
+LOGFILE="$RUNDIR/msp-server.log"
+# TRIM_DATA_SHARE_PATHS 可能是冒号分隔的多个路径，只取第一段
+MEDIA="${TRIM_DATA_SHARE_PATHS%%:*}"
+[ -d "$MEDIA" ] || MEDIA="$RUNDIR/music"
 
 # 首次启动自动初始化：优先使用安装向导答案，否则生成随机密码
 ensure_setup() {
@@ -60,9 +81,10 @@ case "$1" in
     fi
     ensure_setup
     cd "$SRVDIR" || exit 1
+    # setsid + nohup：脱离启动会话，防止 SSH/父进程退出时服务被杀
     MSP_HOST=127.0.0.1 MSP_PORT="$PORT" \
     MSP_DATA_DIR="$RUNDIR/data" MSP_MEDIA_DIR="$MEDIA" \
-      "$NODE_BIN" src/index.js >>"$LOGFILE" 2>&1 &
+      setsid nohup "$NODE_BIN" src/index.js >>"$LOGFILE" 2>&1 </dev/null &
     echo $! > "$PIDFILE"
     echo "started pid=$(cat "$PIDFILE")"
     ;;
