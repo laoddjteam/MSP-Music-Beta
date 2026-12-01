@@ -137,9 +137,9 @@ function createGateway(cfg, secret) {
 
     if (p === '/api/v1/health') return sendJson(res, 200, { ok: true, time: db.now() });
     if (p === '/api/v1/fingerprint') {
-      const der = crypto.createPublicKey(secret).export({ type: 'spki', format: 'der' });
-      const digest = crypto.createHash('sha256').update(der).digest('hex').toUpperCase().match(/.{1,4}/g).join(':');
-      return sendJson(res, 200, { publicUrl: cfg.publicUrl || '', fingerprint: digest, algorithm: 'SHA256-SPKI' });
+      // secret 是 64 字节对称密钥（非公钥），指纹取其 SHA256，仅用于带外核验
+      const digest = crypto.createHash('sha256').update(secret).digest('hex').toUpperCase().match(/.{1,4}/g).join(':');
+      return sendJson(res, 200, { publicUrl: cfg.publicUrl || '', fingerprint: digest, algorithm: 'SHA256-SECRET' });
     }
     if (p === '/api/v1/info') {
       return sendJson(res, 200, {

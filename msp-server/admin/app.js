@@ -32,15 +32,19 @@ async function doLogin() {
   } catch (e) { $('loginErr').textContent = e.message; }
 }
 async function loadOverview() {
+  // 容错：单个接口失败不影响其它面板加载
   const [ov, audit, info, fp] = await Promise.all([
-    api('/api/v1/admin/overview'), api('/api/v1/admin/audit?limit=12'), api('/api/v1/info'), api('/api/v1/fingerprint'),
+    api('/api/v1/admin/overview').catch(() => null),
+    api('/api/v1/admin/audit?limit=12').catch(() => ({ items: [] })),
+    api('/api/v1/info').catch(() => null),
+    api('/api/v1/fingerprint').catch(() => null),
   ]);
-  const items = [['曲目', ov.tracks], ['账号', ov.users], ['在线会话', ov.sessions], ['收藏', ov.favorites],
-    ['播放记录', ov.history], ['已存凭据', ov.credentials], ['24h 失败登录', ov.failedLogins24h]];
-  $('metrics').innerHTML = items.map(([k, v]) => `<div class="metric"><span>${k}</span><b class="${k.includes('失败') && v > 0 ? 'bad' : ''}">${v ?? '-'}</b></div>`).join('');
+  const items = [['曲目', ov?.tracks], ['账号', ov?.users], ['在线会话', ov?.sessions], ['收藏', ov?.favorites],
+    ['播放记录', ov?.history], ['已存凭据', ov?.credentials], ['24h 失败登录', ov?.failedLogins24h]];
+  $('metrics').innerHTML = items.map(([k, v]) => `<div class="metric"><span>${k}</span><b class="${String(k).includes('失败') && v > 0 ? 'bad' : ''}">${v ?? '-'}</b></div>`).join('');
   $('audit').innerHTML = (audit.items || []).map(a => `<tr><td>${fmt(a.ts)}</td><td>${esc(a.action)}</td><td>${esc(a.ip || '-')}</td><td class="${a.ok ? 'ok' : 'bad'}">${a.ok ? '成功' : '失败'}</td></tr>`).join('');
-  $('serverInfo').textContent = `版本 ${info.version || '-'} · API v${info.apiVersion} · ${fmt(info.time)}`;
-  $('fp').innerHTML = `<code>${esc(fp.fingerprint || '-')}</code>`;
+  $('serverInfo').textContent = `版本 ${info?.version || '-'} · API v${info?.apiVersion ?? '-'} · ${info ? fmt(info.time) : '-'}`;
+  $('fp').innerHTML = `<code>${esc(fp?.fingerprint || '-')}</code>`;
 }
 async function loadLibrary(q) {
   const [d, sys] = await Promise.all([api('/api/v1/admin/tracks?limit=100' + (q ? '&q=' + encodeURIComponent(q) : '')), api('/api/v1/admin/system')]);
@@ -96,7 +100,7 @@ async function loadLyrics() {
 }
 async function loadDomain() {
   const d = await api('/api/v1/admin/domain-guide');
-  $('listenInfo').textContent = `服务监听 ${d.listen}（仅本机）· 公网地址 ${d.publicUrl || '尚未设置'} · 局域网可用 ${d.lanHint}`;
+  $('listenInfo').textContent = `服务监听 ${d.listen}${d.host === '0.0.0.0' ? '（局域网可直接访问）' : '（仅本机）'} · 公网地址 ${d.publicUrl || '尚未设置'} · 局域网可用 ${d.lanHint}`;
   $('domainSteps').innerHTML = d.steps.map(s => `<li>${esc(s)}</li>`).join('');
   $('caddyConf').textContent = d.caddy;
   $('nginxConf').textContent = d.nginx;
