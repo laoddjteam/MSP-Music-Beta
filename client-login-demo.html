@@ -126,6 +126,24 @@
   @keyframes pop{from{transform:scale(.6);opacity:0}to{transform:none;opacity:1}}
   .check svg{width:28px;height:28px}
   .done p{margin:0 0 22px;font-size:14px;line-height:1.65;color:var(--muted)} .done p b{color:var(--ink);font-weight:600}
+  /* 会话面板 */
+  .sess{margin:4px 0 18px;border:1px solid var(--line);border-radius:18px;overflow:hidden}
+  .sess-row{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;font-size:13px;border-bottom:1px solid var(--line)}
+  .sess-row:last-child{border-bottom:0}
+  .sess-row .k{color:var(--muted)}
+  .sess-row .v{font-weight:600;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .sess-row .v.warn{color:var(--danger)}
+  .sess-row .v.ok{color:var(--ok)}
+  .idlebar{height:5px;background:#ececef;border-radius:3px;overflow:hidden;margin:0 16px 14px}
+  .idlebar i{display:block;height:100%;width:0;background:var(--ink);border-radius:3px;transition:width .5s linear,background .3s}
+  .idlebar.warn i{background:var(--danger)}
+  .btnrow{display:flex;gap:10px}
+  .btnrow .btn{flex:1;height:48px;font-size:13.5px}
+  .btn.ghost{height:48px;color:var(--ink);background:#f4f4f5} .btn.ghost:hover{background:#ececef}
+  .btn.dangerbtn{height:48px;color:#fff;background:var(--danger)} .btn.dangerbtn:hover{background:#b8231a}
+  .autologin-row{display:flex;align-items:center;gap:8px;margin:2px 0 4px;padding:0 16px;font-size:13px;color:var(--muted);user-select:none;cursor:pointer}
+  .autologin-row input{accent-color:var(--ink);width:16px;height:16px;cursor:pointer}
+  .autologin-row b{font-weight:500;color:var(--ink)}
   .page-note{margin:16px 0 0;font-size:12px;color:var(--faint);text-align:center}
   @media (max-width:480px){body{padding:18px 14px}.card{padding:28px 22px 24px;border-radius:24px}h1{font-size:24px}}
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}}
@@ -163,6 +181,7 @@
           <button class="peek" id="peek" type="button" aria-label="显示密码" aria-pressed="false"></button>
           <p class="err">请输入密码</p>
         </div>
+        <label class="autologin-row"><input type="checkbox" id="autoLogin" checked><span>保持自动登录（30 天内免验证码）</span></label>
         <button class="btn primary" type="submit" id="sendBtn">发送验证码 <span class="arrow" aria-hidden="true">→</span></button>
         <p class="status" id="loginStatus" aria-live="polite"></p>
         <div class="captcha" id="captcha">
@@ -200,8 +219,19 @@
     <section class="step" id="step-done">
       <div class="done">
         <div class="check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>
-        <p><b id="doneEmail">你的邮箱</b> 验证通过。<br>正在进入 MSP Music。</p>
-        <button class="btn ghost" id="restart" type="button">返回登录</button>
+        <p><b id="doneEmail">你的邮箱</b> <span id="doneHint">验证通过，会话已激活。</span></p>
+        <div class="sess">
+          <div class="sess-row"><span class="k">登录账号</span><span class="v" id="sessUser">-</span></div>
+          <div class="sess-row"><span class="k">访问令牌剩余</span><span class="v ok" id="sessAccess">-</span></div>
+          <div class="sess-row"><span class="k">刷新令牌剩余</span><span class="v" id="sessRefresh">-</span></div>
+          <div class="sess-row"><span class="k">自动续期</span><span class="v" id="sessAuto">开启</span></div>
+        </div>
+        <div class="idlebar" id="idleBar"><i id="idleFill"></i></div>
+        <p class="status" id="sessStatus" aria-live="polite" style="text-align:center"></p>
+        <div class="btnrow">
+          <button class="btn ghost" id="kickBtn" type="button">模拟会话被踢</button>
+          <button class="btn dangerbtn" id="logoutBtn" type="button">退出登录</button>
+        </div>
       </div>
     </section>
   </div>
@@ -399,8 +429,11 @@ async function verifyCode(code){
   if(DEMO){if(code===demoCode)accept();else reject();return;}
   try{
     var d=await api('/api/v1/auth/login/email',{email:email,code:code,device:'web-demo'});
-    sessionStorage.setItem('msp_access_token',d.access_token);
-    if(d.refresh_token)sessionStorage.setItem('msp_refresh_token',d.refresh_token);
+    sess.access=d.access_token;sess.refresh=d.refresh_token||'';
+    sess.accessExp=jwtExp(d.access_token)||Math.floor(Date.now()/1000)+ACCESS_TTL;
+    sess.refreshExp=jwtExp(d.refresh_token||'')||Math.floor(Date.now()/1000)+REFRESH_TTL;
+    sess.user=(d.user&&d.user.account)||email;sess.auto=$('autoLogin').checked;
+    sess.revoked=false;sess.refreshing=false;
     accept();
   }catch(e){setStatus(e.message||'验证码错误','error');reject();}
 }
@@ -458,8 +491,140 @@ function goOtp(){setHeader('验证邮箱','输入发送至 '+email+' 的 6 位�
 function goLogin(){clearInterval(resendTimer);resendTimer=null;if(fieldEl)fieldEl.blur();buildOtp();setHeader('欢迎回来','连接服务器，输入邮箱与密码登录。');showStep(loginStep);
   setTimeout(function(){if(loginStep.classList.contains('is-active'))emailInput.focus({preventScroll:true});},80);}
 function goDone(){clearInterval(resendTimer);resendTimer=null;clearOtpTimers();$('doneEmail').textContent=email;
-  setHeader('验证成功',DEMO?'演示模式：未连接后端。':'登录凭据已保存，正在进入管理后台。');showStep(doneStep);
-  if(!DEMO)setTimeout(function(){window.location.href=API+'/admin/index.html';},1400);}
+  $('doneHint').textContent=DEMO?'验证通过，会话已激活（演示模式）。':'验证通过，会话已激活。';
+  setHeader('验证成功',DEMO?'演示模式：未连接后端。':'会话已激活，可随时进入管理后台。');showStep(doneStep);
+  activateSession();}
+
+/* ───────── 会话管理：自动登录 + 条件退出 ─────────
+   自动登录：勾选后凭据存 localStorage（关浏览器仍有效），下次打开自动续期登录
+   条件退出：①access 过期自动用 refresh 续期 ②续期失败（被踢/过期/撤销）强制登出
+             ③闲置超时（演示 90 秒，真实建议 30 分钟）④手动登出（撤销服务端会话） */
+var ACCESS_TTL=15*60, REFRESH_TTL=30*24*3600, IDLE_LIMIT=90, IDLE_WARN=25;
+var sess={access:'',refresh:'',accessExp:0,refreshExp:0,user:'',auto:false,active:false,revoked:false,refreshing:false};
+var sessTimer=null,idleTimer=null,idleLeft=IDLE_LIMIT;
+var LS='msp_auth_ls',SS='msp_auth_ss';
+
+function tokenStore(){return sess.auto?{s:localStorage,k:LS}:{s:sessionStorage,k:SS};}
+function saveTokens(){var st=tokenStore();st.s.setItem(st.k,JSON.stringify({access:sess.access,refresh:sess.refresh,accessExp:sess.accessExp,refreshExp:sess.refreshExp,user:sess.user,auto:sess.auto,api:API}));}
+function clearTokens(){try{localStorage.removeItem(LS);}catch(e){}try{sessionStorage.removeItem(SS);}catch(e){}}
+function jwtExp(tok){try{var p=JSON.parse(atob(tok.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));return p.exp||0;}catch(e){return 0;}}
+function fmtDur(s){if(s<=0)return '已过期';var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60;
+  return d?d+' 天 '+(h?h+' 时':''):(h?h+' 时 ':(m?m+' 分 ':'')+x+' 秒');}
+
+function activateSession(){
+  sess.active=true;
+  if(DEMO){ if(!sess.accessExp){sess.accessExp=Math.floor(Date.now()/1000)+ACCESS_TTL;sess.refreshExp=Math.floor(Date.now()/1000)+REFRESH_TTL;}
+    sess.user=sess.user||email; }
+  else saveTokens();
+  $('sessUser').textContent=sess.user;
+  $('doneHint').textContent=sess.auto?'已开启自动登录，下次打开自动进入。':'会话已激活（本次浏览有效）。';
+  showStep(doneStep);
+  if(!DEMO&&!sess.auto)setTimeout(function(){window.location.href=API+'/admin/index.html';},1600);
+  startSessionWatch();
+}
+function startSessionWatch(){
+  clearInterval(sessTimer);resetIdle();
+  sessTimer=setInterval(tickSession,1000);
+}
+function tickSession(){
+  if(!sess.active)return;
+  var now=Math.floor(Date.now()/1000),aLeft=sess.accessExp-now,rLeft=sess.refreshExp-now;
+  $('sessAccess').textContent=fmtDur(aLeft);
+  $('sessAccess').className='v'+(aLeft<60?' warn':aLeft>0?' ok':'');
+  $('sessRefresh').textContent=fmtDur(rLeft);
+  $('sessAuto').textContent=sess.auto?'开启（localStorage）':'本次浏览（sessionStorage）';
+  // ① access 快过期 → 自动续期
+  if(aLeft<60){
+    if(rLeft>0&&rLeft>ACCESS_TTL){doRefresh();}
+    else if(rLeft<=0){forceLogout('刷新令牌已过期');return;}
+  }
+  // ③ 闲置倒计时
+  var left=Math.max(0,idleLeft);
+  $('idleFill').style.width=(left/IDLE_LIMIT*100)+'%';
+  var bar=$('idleBar');bar.className='idlebar'+(left<IDLE_WARN?' warn':'');
+  if(left===IDLE_WARN)setStatus('长时间无操作，即将自动退出登录','error',$('sessStatus'));
+  if(left<=0){forceLogout('闲置超时');}
+}
+function resetIdle(){idleLeft=IDLE_LIMIT;$('sessStatus').textContent='';var bar=$('idleBar');if(bar)bar.className='idlebar';}
+['mousemove','keydown','click','touchstart'].forEach(function(ev){window.addEventListener(ev,function(){if(sess.active){resetIdle();idleLeft=IDLE_LIMIT;}},{passive:true});});
+// 每秒递减闲置
+setInterval(function(){if(sess.active&&idleLeft>0)idleLeft--;},1000);
+
+async function doRefresh(){
+  if(sess.refreshing)return;
+  sess.refreshing=true;
+  try{
+    if(DEMO){
+      if(sess.revoked)throw new Error('会话已在服务端撤销');
+      sess.accessExp=Math.floor(Date.now()/1000)+ACCESS_TTL;setStatus('已自动续期访问令牌（演示）','ok',$('sessStatus'));return;
+    }
+    if(sess.revoked)throw new Error('会话已在服务端撤销');
+    var r=await fetch(API+'/api/v1/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:sess.refresh})});
+    var d=await r.json().catch(function(){return{};});
+    if(!r.ok||!d.access_token)throw new Error('refresh 失败');
+    sess.access=d.access_token;sess.accessExp=jwtExp(d.access_token)||Math.floor(Date.now()/1000)+ACCESS_TTL;
+    if(d.refresh_token){sess.refresh=d.refresh_token;sess.refreshExp=jwtExp(d.refresh_token)||sess.refreshExp;}
+    saveTokens();setStatus('已自动续期访问令牌','ok',$('sessStatus'));
+  }catch(e){forceLogout('会话已失效（'+(e.message||'续期失败')+'）');}
+  finally{sess.refreshing=false;}
+}
+// ②/④ 条件退出
+function forceLogout(reason){
+  sess.active=false;clearInterval(sessTimer);clearTokens();
+  setHeader('需要重新登录',reason);
+  $('doneHint').textContent=reason;
+  setStatus('',null,$('sessStatus'));
+  goLogin();
+  setTimeout(function(){setStatus(reason+'，请重新登录','error',loginStatus);},120);
+}
+async function manualLogout(){
+  if(!DEMO&&sess.access){try{await fetch(API+'/api/v1/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+sess.access}});}catch(e){}}
+  sess.active=false;clearInterval(sessTimer);clearTokens();
+  setHeader('已退出登录','会话已撤销。');goLogin();
+  setTimeout(function(){setStatus('你已安全退出登录','ok',loginStatus);},120);
+}
+// 模拟服务端踢出：撤销会话后 access 失效、refresh 也失效（服务端 revoke 会踢全部设备）
+$('kickBtn').addEventListener('click',async function(){
+  this.disabled=true;this.textContent='撤销会话中…';
+  if(!DEMO&&sess.refresh){try{await api('/api/v1/auth/logout',{refresh_token:sess.refresh});}catch(e){}}
+  sess.revoked=true;
+  this.disabled=false;this.textContent='模拟会话被踢';
+  setStatus('服务端会话已被撤销，正在校验…','error',$('sessStatus'));
+  setTimeout(function(){if(sess.active)doRefresh();},1200); // 触发 refresh → 失败 → forceLogout
+});
+$('logoutBtn').addEventListener('click',manualLogout);
+
+// ── 页面加载：自动登录 ──
+(async function tryAutoLogin(){
+  var saved=null;
+  try{saved=JSON.parse(localStorage.getItem(LS)||sessionStorage.getItem(SS)||'null');}catch(e){}
+  if(!saved||!saved.refresh)  {buildOtp();return;}
+  if(!saved.auto){buildOtp();return;} // 未开启自动登录则不恢复
+  var now=Math.floor(Date.now()/1000);
+  if(saved.refreshExp&&saved.refreshExp<now){try{localStorage.removeItem(LS);}catch(e){}buildOtp();return;}
+  sess={access:saved.access,refresh:saved.refresh,accessExp:saved.accessExp||0,
+        refreshExp:saved.refreshExp||now+REFRESH_TTL,user:saved.user||'',auto:true,active:false};
+  API=saved.api||API;DEMO=false;
+  $('demoToggle').textContent='演示模式：关';connState.textContent='自动登录中';connDot.style.background='#f5a623';
+  // access 仍有效 → 直接进入；否则 refresh 续期
+  if(sess.accessExp>now+10){
+    sess.active=true;email=sess.user;setHeader('欢迎回来','已自动登录（'+sess.user+'）。');
+    await activateSession();setStatus('已自动登录','ok',$('sessStatus'));
+  }else{
+    try{
+      var r=await fetch(API+'/api/v1/auth/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:sess.refresh})});
+      var d=await r.json().catch(function(){return{};});
+      if(!r.ok||!d.access_token)throw new Error('会话已过期');
+      sess.access=d.access_token;sess.accessExp=jwtExp(d.access_token)||now+ACCESS_TTL;
+      if(d.refresh_token){sess.refresh=d.refresh_token;sess.refreshExp=jwtExp(d.refresh_token)||sess.refreshExp;}
+      saveTokens();sess.active=true;email=sess.user;
+      setHeader('欢迎回来','已自动登录（'+sess.user+'）。');
+      await activateSession();setStatus('已自动续期并登录','ok',$('sessStatus'));
+    }catch(e){
+      clearTokens();buildOtp();setStatus('自动登录失败：'+(e.message||'会话过期')+'，请重新登录','error',loginStatus);
+    }
+  }
+})();
 resendBtn.addEventListener('click',async function(){
   if(resendLeft>0)return;
   if(!DEMO){try{await api('/api/v1/auth/email/send',{email:email,purpose:'login'});}catch(e){setStatus(e.message,'error');return;}}
