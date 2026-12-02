@@ -82,6 +82,9 @@ async function scrapeOne(track, cfg) {
   if (!best || best.score < 40) return { ok: false, reason: 'no_match' };
 
   const row = best.row;
+  // 整理进专属文件夹：<目录>/<歌曲全名>/（音频+封面+歌词都放里面），track_key 不变
+  const library = require('./library');
+  track = library.organize(track);
   const update = {
     track_key: track.track_key,
     path: track.path, folder: track.folder, name: track.name, ext: track.ext,

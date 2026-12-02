@@ -25,21 +25,22 @@ function walk(dir, out = []) {
 
 function scan(mediaDir) {
   const files = walk(mediaDir);
-  // 读取已有元数据：已刮削的曲目不再被文件名覆盖（否则每次启动都把 title 重置）
-  const existing = new Map();
+  // 读取已有元数据，按「路径」匹配：文件被整理进专属文件夹后路径变了，
+  // 但仍复用旧 track_key，保证元数据/收藏/播放记录不丢失。
+  const byPath = new Map(), byKey = new Map();
   try {
-    for (const t of (db.allTracks ? db.allTracks() : [])) existing.set(t.track_key, t);
+    for (const t of (db.allTracks ? db.allTracks() : [])) { byPath.set(t.path, t); byKey.set(t.track_key, t); }
   } catch {}
   const rows = files.map((p) => {
     let size = 0, mtime = 0;
     try { const st = fs.statSync(p); size = st.size; mtime = st.mtimeMs; } catch {}
     const ext = path.extname(p).toLowerCase();
     const name = path.basename(p, ext);
-    const track_key = trackIdOf(p);
-    const old = existing.get(track_key);
+    const old = byPath.get(p) || byKey.get(trackIdOf(p));
+    const track_key = old ? old.track_key : trackIdOf(p); // ID 稳定
     return {
       track_key, path: p, folder: path.dirname(p), name, ext,
-      // 已刮削（artist/album 有值或 title 不等于文件名）保留；否则用文件名初始化
+      // 已刮削（artist 有值）保留元数据；否则用文件名初始化
       title: old && old.artist ? old.title : name.replace(/[_]+/g, ' ').trim(),
       artist: old && old.artist ? old.artist : '',
       album: old && old.artist ? old.album : '',
@@ -49,6 +50,43 @@ function scan(mediaDir) {
   });
   db.upsertTracks(rows);
   return rows.length;
+}
+
+// 把一首歌整理进专属文件夹：<所在目录>/<歌曲全名>/<歌曲全名>.<ext>
+// 音频 + 已有侧车文件（封面/歌词）一起搬进去；track_key 保持不变（按 path 匹配复用）。
+function organize(track) {
+  if (!track || !track.path) return track;
+  const dir = path.dirname(track.path);
+  const ext = path.extname(track.path);
+  const name = track.name || path.basename(track.path, ext);
+  const targetDir = path.join(dir, name);
+  const target = path.join(targetDir, name + ext);
+  if (path.resolve(track.path) === path.resolve(target)) {
+    // 已在目标位置，仅确保侧车路径正确
+    return { ...track, path: target, folder: targetDir };
+  }
+  try {
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    // 移动已有侧车文件（封面/歌词）
+    const base = track.path.slice(0, track.path.length - ext.length);
+    for (const e of ['.jpg', '.jpeg', '.png', '.webp', '.lrc']) {
+      const src = base + e;
+      if (fs.existsSync(src) && !fs.existsSync(path.join(targetDir, name + e))) {
+        try { fs.renameSync(src, path.join(targetDir, name + e)); } catch {}
+      }
+    }
+    // 移动音频（跨设备时复制后删除）
+    if (!fs.existsSync(target)) {
+      try { fs.renameSync(track.path, target); }
+      catch { fs.copyFileSync(track.path, target); fs.unlinkSync(track.path); }
+    }
+    const updated = { ...track, path: target, folder: targetDir };
+    db.upsertTracks([updated]); // track_key 不变，只更新 path/folder
+    return updated;
+  } catch (e) {
+    console.error('[organize]', e.message);
+    return track;
+  }
 }
 
 function sidecar(track, exts) {
@@ -64,4 +102,4 @@ function sidecar(track, exts) {
 function coverFile(track) { return sidecar(track, ['.jpg', '.jpeg', '.png', '.webp']); }
 function lrcFile(track) { return sidecar(track, ['.lrc']); }
 
-module.exports = { scan, trackIdOf, coverFile, lrcFile, AUDIO_EXT };
+module.exports = { scan, organize, trackIdOf, coverFile, lrcFile, AUDIO_EXT };
