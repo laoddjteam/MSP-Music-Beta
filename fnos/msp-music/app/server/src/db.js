@@ -444,5 +444,6 @@ module.exports = {
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,
   allTracks: () => db.prepare('SELECT * FROM tracks').all(),
+  pruneTracks: (keys) => keys.forEach(deleteTrack),
   addFavorite, removeFavorite, listFavorites, addHistory, listHistory, writeAudit,
 };

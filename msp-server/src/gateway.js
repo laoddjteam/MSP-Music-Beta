@@ -689,7 +689,12 @@ function createGateway(cfg, secret) {
   const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
   server.on('upgrade', (req, socket) => {
     const urlObj = new URL(req.url, 'http://localhost');
-    if (urlObj.pathname !== '/api/v1/ws' || !auth.authenticate(req, secret)) {
+    // 支持 ?token= 查询参数认证（浏览器 WebSocket 无法自定义 Authorization 头）
+    const qToken = urlObj.searchParams.get('token') || '';
+    const authReq = qToken && !req.headers.authorization
+      ? { headers: { ...req.headers, authorization: 'Bearer ' + qToken } }
+      : req;
+    if (urlObj.pathname !== '/api/v1/ws' || !auth.authenticate(authReq, secret)) {
       socket.destroy();
       return;
     }
@@ -702,7 +707,7 @@ function createGateway(cfg, secret) {
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
     );
     clients.add(socket);
-    broadcast('server:connected', { user: auth.authenticate(req, secret).user.account });
+    broadcast('server:connected', { user: auth.authenticate(authReq, secret).user.account });
     socket.on('data', (buf) => {
       if (buf.length >= 2 && (buf[0] & 0x0f) === 0x08) { clients.delete(socket); socket.end(); }
     });

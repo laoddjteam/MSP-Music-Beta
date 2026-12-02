@@ -49,6 +49,16 @@ function scan(mediaDir) {
     };
   });
   db.upsertTracks(rows);
+  // 清理幽灵记录：文件已不存在的 track（含收藏/历史），避免越积越多
+  try {
+    var alive = new Set(rows.map(function (r) { return r.track_key; }));
+    var gone = [];
+    byKey.forEach(function (t, k) { if (!alive.has(k) && !fs.existsSync(t.path)) gone.push(k); });
+    if (gone.length && db.pruneTracks) {
+      db.pruneTracks(gone);
+      console.log('[library] 清理失效曲目记录 ' + gone.length + ' 条');
+    }
+  } catch {}
   return rows.length;
 }
 
