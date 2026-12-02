@@ -22,14 +22,41 @@ function parseName(name) {
   return { artist: '', title: s };
 }
 
+// ── 匹配算法：从客户端 main.js 移植（归一化 + Dice 二元组相似度）──
+function normalizeText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\(\s*[^)]*(?:feat|ft|version|remix|live|cover|acoustic)[^)]*\)/g, '')
+    .replace(/【[^】]*】/g, '')
+    .replace(/\[[^\]]*(?:ver|live|remix)[^\]]*\]/g, '')
+    .replace(/[\s~！!？?，,。.·\-—_:：;；'’"“”`()（）&/\\|]+/g, '');
+}
+
+function diceSimilarity(a, b) {
+  a = normalizeText(a); b = normalizeText(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = new Map();
+  for (let i = 0; i < a.length - 1; i++) { const g = a.slice(i, i + 2); grams.set(g, (grams.get(g) || 0) + 1); }
+  let hit = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const g = b.slice(i, i + 2), c = grams.get(g) || 0;
+    if (c > 0) { hit++; grams.set(g, c - 1); }
+  }
+  return (2 * hit) / ((a.length - 1) + (b.length - 1));
+}
+
+// 返回结果 0~100（客户端 0~1 × 100），标题权重 0.6 + 歌手 0.4
 function scoreMatch(track, row) {
-  const t = String(track.title || '').toLowerCase();
-  const r = String(row.title || '').toLowerCase();
-  if (!t || !r) return 0;
-  let score = t === r ? 100 : (r.includes(t) || t.includes(r) ? 60 : 0);
-  const a = String(track.artist || '').toLowerCase();
-  const ra = String(row.artist || '').toLowerCase();
-  if (a && ra && (a === ra || ra.includes(a) || a.includes(ra))) score += 40;
+  // broker 搜索结果字段是 name（不是 title）——兼容两种
+  const rt = row.title || row.name || '';
+  const t = diceSimilarity(track.title, rt);
+  const a = track.artist ? diceSimilarity(track.artist, row.artist || '') : 0.5;
+  let score = (t * 0.6 + a * 0.4) * 100;
+  // 完全包含关系直接给高分（处理日文名/中文名互译等情况）
+  const nt = normalizeText(track.title), nr = normalizeText(rt);
+  if (nt && nr && (nt === nr || nt.includes(nr) || nr.includes(nt))) score = Math.max(score, 90);
   return score;
 }
 
@@ -38,7 +65,8 @@ async function scrapeOne(track, cfg) {
   const keyword = [q.artist, q.title].filter(Boolean).join(' ');
   if (!keyword) return { ok: false, reason: 'no_keyword' };
 
-  const sources = String(cfg.sources || 'qq,netease').split(',').map((s) => s.trim()).filter(Boolean);
+  const sources = String(cfg.sources || 'qq,netease').split(',').map((s) => s.trim()).filter(Boolean)
+    .map((s) => ({ musicbrainz: 'netease', lrclib: 'netease' }[s] || s)); // 过滤不支持的源名
   let best = null;
   for (const provider of sources) {
     if (!broker.SUPPORTED.includes(provider)) continue;
@@ -57,7 +85,7 @@ async function scrapeOne(track, cfg) {
   const update = {
     track_key: track.track_key,
     path: track.path, folder: track.folder, name: track.name, ext: track.ext,
-    title: String(row.title || q.title).slice(0, 300),
+    title: String(row.title || row.name || q.title).slice(0, 300),
     artist: String(row.artist || q.artist).slice(0, 300),
     album: String(row.album || '').slice(0, 300),
     duration: Number(row.duration || track.duration || 0),

@@ -443,5 +443,6 @@ module.exports = {
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,
+  allTracks: () => db.prepare('SELECT * FROM tracks').all(),
   addFavorite, removeFavorite, listFavorites, addHistory, listHistory, writeAudit,
 };

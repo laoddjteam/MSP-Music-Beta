@@ -25,15 +25,26 @@ function walk(dir, out = []) {
 
 function scan(mediaDir) {
   const files = walk(mediaDir);
+  // 读取已有元数据：已刮削的曲目不再被文件名覆盖（否则每次启动都把 title 重置）
+  const existing = new Map();
+  try {
+    for (const t of (db.allTracks ? db.allTracks() : [])) existing.set(t.track_key, t);
+  } catch {}
   const rows = files.map((p) => {
     let size = 0, mtime = 0;
     try { const st = fs.statSync(p); size = st.size; mtime = st.mtimeMs; } catch {}
     const ext = path.extname(p).toLowerCase();
     const name = path.basename(p, ext);
+    const track_key = trackIdOf(p);
+    const old = existing.get(track_key);
     return {
-      track_key: trackIdOf(p), path: p, folder: path.dirname(p), name, ext,
-      title: name.replace(/[_]+/g, ' ').trim(), artist: '', album: '',
-      duration: 0, size, mtime,
+      track_key, path: p, folder: path.dirname(p), name, ext,
+      // 已刮削（artist/album 有值或 title 不等于文件名）保留；否则用文件名初始化
+      title: old && old.artist ? old.title : name.replace(/[_]+/g, ' ').trim(),
+      artist: old && old.artist ? old.artist : '',
+      album: old && old.artist ? old.album : '',
+      duration: old && old.artist ? (old.duration || 0) : 0,
+      size, mtime,
     };
   });
   db.upsertTracks(rows);

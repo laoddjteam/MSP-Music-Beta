@@ -48,7 +48,7 @@ function scrape() {
   };
   return {
     enabled: bool('scrapeEnabled', true),
-    sources: String(db.getSetting('scrapeSources') || 'qq,netease,musicbrainz,lrclib'),
+    sources: String(db.getSetting('scrapeSources') || 'qq,netease,kugou,bilibili'),
     cover: bool('scrapeCover', true),
     lyrics: bool('scrapeLyrics', true),
     concurrency: Math.max(1, Math.min(num('scrapeConcurrency', 2), 8)),

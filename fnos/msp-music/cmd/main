@@ -79,6 +79,14 @@ case "$1" in
       echo "already running"
       exit 0
     fi
+    # 清理占用端口的游离实例（pidfile 丢失或旧版本残留），避免 EADDRINUSE 异常退出
+    OLD=$(fuser -n tcp "$PORT" 2>/dev/null | tr -d ' ')
+    if [ -n "$OLD" ] && [ "$OLD" != "$$" ]; then
+      echo "[msp-main] 清理占用 $PORT 的旧进程: $OLD"
+      kill $OLD 2>/dev/null
+      sleep 2
+      kill -9 $OLD 2>/dev/null
+    fi
     ensure_setup
     cd "$SRVDIR" || exit 1
     # setsid + nohup：脱离启动会话，防止 SSH/父进程退出时服务被杀
