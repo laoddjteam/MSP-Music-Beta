@@ -252,34 +252,76 @@ var captchaPassed=false;
 
 function resetCaptcha(){
   captchaPassed=false;captcha.classList.remove('show');slider.className='slider';
-  sliderFill.style.width='0';sliderThumb.style.transform='translateX(0)';sliderThumb.setAttribute('aria-valuenow','0');
+  sliderFill.style.width='0';sliderThumb.setAttribute('aria-valuenow','0');
+  if(window.__mspCaptchaReset)window.__mspCaptchaReset();else sliderThumb.style.transform='translateX(0px)';
   sliderThumb.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   sliderText.textContent='向右拖动滑块完成验证';
 }
 $('captchaClose').addEventListener('click',resetCaptcha);
 
-// 滑块拖动验证（鼠标/触摸）
+// 滑块拖动验证（鼠标/触摸/键盘）
+// 行为校验：拖动时长 >= 350ms、轨迹采样 >= 8 点、速度不恒定 —— 挡住"瞬间拖到底"的脚本
 (function(){
-  var dragging=false,startX=0,maxX=0,passed=false;
-  function maxDist(){return slider.clientWidth-sliderThumb.offsetWidth-6;}
-  function begin(e){if(captchaPassed)return;dragging=true;startX=(e.touches?e.touches[0].clientX:e.clientX)-parseFloat(sliderThumb.style.transform||'0');maxX=maxDist();
-    sliderThumb.setPointerCapture&&e.pointerId!==undefined&&sliderThumb.setPointerCapture(e.pointerId);}
-  function move(e){if(!dragging)return;var x=(e.touches?e.touches[0].clientX:e.clientX)-startX;
-    x=Math.max(0,Math.min(maxX,x));sliderThumb.style.transform='translateX('+x+'px)';
-    sliderFill.style.width=(x+sliderThumb.offsetWidth+3)+'px';sliderThumb.setAttribute('aria-valuenow',String(Math.round(x/maxX*100)));
-    if(e.cancelable)e.preventDefault();}
-  function end(){if(!dragging)return;dragging=false;var now=parseFloat(sliderThumb.style.transform||'0');
-    if(now>=maxX*.93){passed=true;captchaPassed=true;slider.className='slider ok';sliderFill.style.width='100%';
-      sliderText.textContent='验证通过';sliderThumb.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
-      setTimeout(function(){captcha.classList.remove('show');sendCode();},420);
-    }else{slider.className='slider fail shake';sliderText.textContent='验证失败，请重试';
-      setTimeout(function(){slider.className='slider';sliderFill.style.width='0';sliderThumb.style.transform='translateX(0)';sliderText.textContent='向右拖动滑块完成验证';},480);}}
+  var dragging=false,startX=0,curX=0,maxX=0,startedAt=0,trail=[];
+  function maxDist(){return Math.max(1,slider.clientWidth-sliderThumb.offsetWidth-6);}
+  function setX(x){
+    curX=Math.max(0,Math.min(maxX,x));
+    sliderThumb.style.transform='translateX('+curX+'px)';
+    sliderFill.style.width=(curX+sliderThumb.offsetWidth+3)+'px';
+    sliderThumb.setAttribute('aria-valuenow',String(Math.round(curX/maxX*100)));
+  }
+  function begin(e){
+    if(captchaPassed)return;
+    dragging=true;startedAt=performance.now();trail=[];maxX=maxDist();
+    var cx=e.touches?e.touches[0].clientX:e.clientX;
+    startX=cx-curX;setX(curX);
+    trail.push({t:0,x:curX});
+    if(e.pointerId!==undefined&&sliderThumb.setPointerCapture){try{sliderThumb.setPointerCapture(e.pointerId);}catch(_){}}
+    if(e.cancelable)e.preventDefault();
+  }
+  function move(e){
+    if(!dragging)return;
+    var cx=e.touches?e.touches[0].clientX:e.clientX;
+    setX(cx-startX);
+    trail.push({t:performance.now()-startedAt,x:curX});
+    if(trail.length>240)trail.shift();
+    if(e.cancelable)e.preventDefault();
+  }
+  function behaviorOK(){
+    var dur=performance.now()-startedAt;
+    if(dur<350)return {ok:false,why:'拖动过快'};
+    if(trail.length<8)return {ok:false,why:'轨迹异常'};
+    // 速度几乎恒定（脚本线性插值）判定异常：比较前后半程平均速度
+    var half=dur/2,a=0,b=0,na=0,nb=0;
+    for(var i=1;i<trail.length;i++){
+      var dt=trail[i].t-trail[i-1].t,dx=Math.abs(trail[i].x-trail[i-1].x);
+      if(dt<=0)continue;
+      if(trail[i].t<half){a+=dx/dt;na++;}else{b+=dx/dt;nb++;}
+    }
+    if(na&&nb){var va=a/na,vb=b/nb;if(va>0&&vb>0&&Math.abs(va-vb)/Math.max(va,vb)<0.04)return {ok:false,why:'轨迹过于均匀'};}
+    return {ok:true};
+  }
+  function end(){
+    if(!dragging)return;dragging=false;
+    if(curX<maxX*.93){fail('未拖到终点');return;}
+    var r=behaviorOK();
+    if(!r.ok){fail(r.why);return;}
+    captchaPassed=true;slider.className='slider ok';sliderFill.style.width='100%';sliderText.textContent='验证通过 · '+Math.round(performance.now()-startedAt)+'ms';
+    sliderThumb.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+    setTimeout(function(){captcha.classList.remove('show');sendCode();},480);
+  }
+  function fail(why){
+    slider.className='slider fail shake';sliderText.textContent=why+'，请重试';
+    setTimeout(function(){slider.className='slider';setX(0);trail=[];sliderText.textContent='向右拖动滑块完成验证';},520);
+  }
   sliderThumb.addEventListener('mousedown',begin);window.addEventListener('mousemove',move);window.addEventListener('mouseup',end);
-  sliderThumb.addEventListener('touchstart',begin,{passive:true});window.addEventListener('touchmove',move,{passive:false});window.addEventListener('touchend',end);
+  sliderThumb.addEventListener('touchstart',begin,{passive:false});window.addEventListener('touchmove',move,{passive:false});window.addEventListener('touchend',end);
   sliderThumb.addEventListener('keydown',function(e){if(e.key==='ArrowRight'&&!captchaPassed){
-    var now=parseFloat(sliderThumb.style.transform||'0');var x=Math.min(maxDist(),now+maxDist()/6);
-    sliderThumb.style.transform='translateX('+x+'px)';sliderFill.style.width=(x+sliderThumb.offsetWidth+3)+'px';
-    if(x>=maxDist()*.93)end();}});
+    if(!startedAt){startedAt=performance.now();maxX=maxDist();trail=[{t:0,x:curX}];}
+    setX(curX+maxX/10);trail.push({t:performance.now()-startedAt,x:curX});
+    if(curX>=maxX*.93)end();}});
+  window.addEventListener('resize',function(){if(!captchaPassed){maxX=maxDist();setX(0);}});
+  window.__mspCaptchaReset=function(){dragging=false;startedAt=0;trail=[];setX(0);};
 })();
 
 loginForm.addEventListener('submit',function(e){
@@ -293,7 +335,8 @@ loginForm.addEventListener('submit',function(e){
   if(captchaPassed){sendCode();return;}
   captcha.classList.add('show');resetCaptchaState();
 });
-function resetCaptchaState(){slider.className='slider';sliderFill.style.width='0';sliderThumb.style.transform='translateX(0)';
+function resetCaptchaState(){slider.className='slider';sliderFill.style.width='0';
+  if(window.__mspCaptchaReset)window.__mspCaptchaReset();else sliderThumb.style.transform='translateX(0px)';
   sliderText.textContent='向右拖动滑块完成验证';}
 
 async function sendCode(){
