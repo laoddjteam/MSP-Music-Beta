@@ -68,7 +68,7 @@ async function neteaseSearch(keyword, limit) {
     artist: (s.artists || s.ar || []).map((a) => a.name).join('/'),
     album: (s.album || s.al) && (s.album || s.al).name,
     duration: s.duration || s.dt ? Math.round((s.duration || s.dt) / 1000) : null,
-    cover: s.album && s.album.picUrl ? https(s.album.picUrl) + '?param=300y300' : null,
+    cover: s.album && s.album.picUrl ? https(s.album.picUrl) + '?param=800y800' : null,
     fee: s.fee || 0,
     playable: !(s.privilege && s.privilege.plLevel === 'none'),
   }));
@@ -109,7 +109,7 @@ async function qqSearch(keyword, limit) {
     artist: (s.singer || []).map((x) => x.name).join('/'),
     album: s.albumname,
     duration: s.interval,
-    cover: s.albummid ? `https://y.qq.com/music/photo_new/T002R300x300M000${s.albummid}.jpg` : null,
+    cover: s.albummid ? `https://y.qq.com/music/photo_new/T002R800x800M000${s.albummid}.jpg` : null,
     vip: (s.pay && s.pay.payplay === 1) || s.isonly === 1,
   }));
 }
@@ -172,7 +172,7 @@ async function kugouSearch(keyword, limit) {
       artist: clean(s.singername),
       album: clean(s.album_name),
       duration: s.duration || null,
-      cover: cover ? https(cover.replace('{size}', '300')) : null,
+      cover: cover ? https(cover.replace('{size}', '800')) : null,
       vip: !paid && (privilege > 0 || payType > 0),
       paid,
     };

@@ -61,8 +61,16 @@ function organize(track) {
   const name = track.name || path.basename(track.path, ext);
   const targetDir = path.join(dir, name);
   const target = path.join(targetDir, name + ext);
+  // 已经在同名专属文件夹里（含重复刮削产生的嵌套）——直接归位，不再新建
+  if (path.basename(dir) === name) {
+    const here = path.join(dir, name + ext);
+    if (fs.existsSync(here)) {
+      const updated = { ...track, path: here, folder: dir };
+      if (path.resolve(track.path) !== path.resolve(here)) db.upsertTracks([updated]);
+      return updated;
+    }
+  }
   if (path.resolve(track.path) === path.resolve(target)) {
-    // 已在目标位置，仅确保侧车路径正确
     return { ...track, path: target, folder: targetDir };
   }
   try {
