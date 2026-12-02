@@ -77,7 +77,12 @@ function issueSession(user, deviceId, secret) {
 }
 
 function login(account, password, deviceId, secret) {
-  const user = db.findUserByAccount(account);
+  let user = db.findUserByAccount(account);
+  if (!user) {
+    // 支持用绑定邮箱作为登录名
+    const em = String(account || '').trim().toLowerCase();
+    if (em.includes('@')) user = db.findUserByEmail(em);
+  }
   if (!user || user.banned || !verifyPassword(password, user)) return null;
   return issueSession(user, String(deviceId || 'unknown').slice(0, 80), secret);
 }

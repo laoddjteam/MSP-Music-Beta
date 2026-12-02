@@ -258,7 +258,8 @@ function createGateway(cfg, secret) {
       return sendJson(res, 200, { ok: true });
     }
     if (p === '/api/v1/me') {
-      return sendJson(res, 200, { id: user.id, account: user.account, role: user.role });
+      return sendJson(res, 200, { id: user.id, account: user.account, role: user.role,
+        email: user.email || '', email_verified: user.email_verified || 0 });
     }
     if (p === '/api/v1/devices') return sendJson(res, 200, { devices: db.listDevices(user.id) });
 

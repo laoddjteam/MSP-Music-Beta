@@ -148,6 +148,193 @@ let mainWindow = null;
 let tray = null;
 let isQuiting = false;      // true 时关闭窗口不再拦截（真正退出）
 let trayPrefs = { minimizeToTray: false }; // 关闭时"始终最小化到托盘"记忆
+let mspLoginWin = null;     // MSP Music 服务器登录窗口
+
+// ============================================================
+// MSP Music 服务器会话管理
+//  - 凭据存 userData/msp-session.json（refresh_token 30 天有效）
+//  - 勾选"保持自动登录"→ 启动时自动续期直开主窗口；否则每次启动要求登录
+// ============================================================
+const MSP_SESSION_FILE = () => path.join(app.getPath('userData'), 'msp-session.json');
+const MSP_ACCESS_TTL = 15 * 60;
+
+function loadMspSession() {
+  try {
+    const s = JSON.parse(fs.readFileSync(MSP_SESSION_FILE(), 'utf8'));
+    if (!s || !s.refresh || !s.server) return null;
+    return s;
+  } catch { return null; }
+}
+function saveMspSession(sess) {
+  try { fs.writeFileSync(MSP_SESSION_FILE(), JSON.stringify(sess, null, 2), 'utf8'); } catch (e) { console.warn('[msp-session] 保存失败:', e.message); }
+}
+function clearMspSession() {
+  try { fs.unlinkSync(MSP_SESSION_FILE()); } catch {}
+}
+function mspServerUrl(server) {
+  return 'http://' + String(server || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+}
+function jwtExp(tok) {
+  try {
+    const p = JSON.parse(Buffer.from(String(tok).split('.')[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    return p.exp || 0;
+  } catch { return 0; }
+}
+async function mspApi(server, pathname, body, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const resp = await axios.post(mspServerUrl(server) + pathname, body || {}, { headers, timeout: 12000 });
+  return resp.data;
+}
+// 用 refresh_token 换新会话；失败返回 null（调用方决定是否要求重新登录）
+async function mspTryRefresh(sess) {
+  try {
+    const d = await mspApi(sess.server, '/api/v1/auth/refresh', { refresh_token: sess.refresh });
+    if (!d.access_token) return null;
+    sess.access = d.access_token;
+    sess.accessExp = jwtExp(d.access_token) || Math.floor(Date.now() / 1000) + MSP_ACCESS_TTL;
+    if (d.refresh_token) { sess.refresh = d.refresh_token; sess.refreshExp = jwtExp(d.refresh_token) || sess.refreshExp; }
+    saveMspSession(sess);
+    return sess;
+  } catch { return null; }
+}
+// 服务端登录（passwordCheck / verify）成功后保存会话
+function mspStoreTokens(server, d, account, autoLogin) {
+  const sess = {
+    server: String(server || '').trim(),
+    account: (d.user && d.user.account) || account,
+    access: d.access_token, refresh: d.refresh_token || '',
+    accessExp: jwtExp(d.access_token) || 0,
+    refreshExp: jwtExp(d.refresh_token || '') || 0,
+    auto: !!autoLogin,
+  };
+  if (!sess.auto) {
+    // 未勾选自动登录：仅本次运行保存在内存，不落盘
+    global.__mspSessionMemory = sess;
+    return sess;
+  }
+  saveMspSession(sess);
+  return sess;
+}
+function getActiveMspSession() {
+  return loadMspSession() || global.__mspSessionMemory || null;
+}
+// 启动时自动登录：有勾选自动登录的会话且 refresh 可用 → 直接进主窗口
+async function mspAutoLogin() {
+  const sess = loadMspSession();
+  if (!sess || !sess.auto) return false;
+  const now = Math.floor(Date.now() / 1000);
+  if (sess.refreshExp && sess.refreshExp < now) { clearMspSession(); return false; }
+  if (!sess.accessExp || sess.accessExp < now + 10) {
+    const ok = await mspTryRefresh(sess);
+    if (!ok) { clearMspSession(); return false; }
+  }
+  global.__mspSessionMemory = sess;
+  return true;
+}
+function createMspLoginWindow() {
+  mspLoginWin = new BrowserWindow({
+    width: 460, height: 700, minWidth: 400, minHeight: 620,
+    title: '登录 · MSP Music',
+    frame: false, backgroundColor: '#f4f4f5', show: false,
+    autoHideMenuBar: true,
+    icon: path.join(__dirname, 'default_cover.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'msp-login-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  mspLoginWin.setMenu(null);
+  mspLoginWin.loadFile('msp-login.html');
+  mspLoginWin.once('ready-to-show', () => mspLoginWin.show());
+  mspLoginWin.on('closed', () => { mspLoginWin = null; });
+}
+function registerMspLoginIpc() {
+  ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
+  ipcMain.handle('msp-login:password', async (_e, { server, account, password, autoLogin }) => {
+    try {
+      const d = await mspApi(server, '/api/v1/auth/login', { account, password, device: 'desktop-app' });
+      // 密码校验成功：暂存 tokens（sendDisabled / 未绑邮箱时直接使用）
+      global.__mspPendingTokens = { server, tokens: d, account, autoLogin: !!autoLogin };
+      // 查账号邮箱绑定状态：未绑定邮箱的账号无法走邮箱验证码 → 跳过 OTP 直接登录
+      let sendDisabled = false, skipReason = '';
+      try {
+        const me = await axios.get(mspServerUrl(server) + '/api/v1/me', {
+          headers: { Authorization: 'Bearer ' + d.access_token }, timeout: 10000 });
+        if (!me.data || !me.data.email || !me.data.email_verified) {
+          sendDisabled = true;
+          skipReason = me.data && me.data.email ? '邮箱未验证' : '账号未绑定邮箱';
+        }
+      } catch { /* /me 拉取失败不影响主流程 */ }
+      if (!sendDisabled) {
+        // 再探测服务端 SMTP 是否启用
+        try {
+          await mspApi(server, '/api/v1/auth/email/send', { email: account, purpose: 'login' });
+        } catch (err) {
+          const data = err && err.response && err.response.data;
+          const code = String(data && data.error && data.error.code || '');
+          if (code === 'E_MAIL_DISABLED') { sendDisabled = true; skipReason = '服务端未启用邮箱验证码'; }
+        }
+      }
+      return { ok: true, sendDisabled, skipReason };
+    } catch (err) {
+      const data = err && err.response && err.response.data;
+      return { ok: false, message: (data && data.error && data.error.message) || '无法连接服务器' };
+    }
+  });
+  ipcMain.handle('msp-login:sendcode', async (_e, { server, email }) => {
+    try {
+      const d = await mspApi(server, '/api/v1/auth/email/send', { email, purpose: 'login' });
+      return { ok: true, expiresIn: d.expiresIn };
+    } catch (err) {
+      const data = err && err.response && err.response.data;
+      const code = String(data && data.error && data.error.code || '');
+      if (code === 'E_MAIL_DISABLED') return { ok: true, skipped: true };
+      return { ok: false, skipped: false, message: (data && data.error && data.error.message) || '验证码发送失败' };
+    }
+  });
+  ipcMain.handle('msp-login:verify', async (_e, { server, email, code, autoLogin }) => {
+    try {
+      const d = await mspApi(server, '/api/v1/auth/login/email', { email, code, device: 'desktop-app' });
+      mspStoreTokens(server, d, email, autoLogin);
+      global.__mspPendingTokens = null;
+      return { ok: true, user: d.user };
+    } catch (err) {
+      const data = err && err.response && err.response.data;
+      return { ok: false, message: (data && data.error && data.error.message) || '验证码错误' };
+    }
+  });
+  ipcMain.handle('msp-login:finish', () => {
+    // sendDisabled（无邮箱验证码）路径：用 passwordCheck 暂存的 tokens 完成会话
+    const pending = global.__mspPendingTokens;
+    if (pending && (!getActiveMspSession())) {
+      mspStoreTokens(pending.server, pending.tokens, pending.account, true);
+      global.__mspPendingTokens = null;
+    }
+    if (mspLoginWin && !mspLoginWin.isDestroyed()) mspLoginWin.close();
+    if (!mainWindow) createWindow(); else { mainWindow.show(); }
+    return { ok: true };
+  });
+  ipcMain.handle('msp-get-token', () => {
+    const s = getActiveMspSession();
+    if (!s) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (s.accessExp && s.accessExp < now + 30 && s.refresh) {
+      mspTryRefresh(s); // 异步续期，本次先用旧 token
+    }
+    return { access: s.access, server: s.server, account: s.account };
+  });
+  ipcMain.handle('msp-logout', async () => {
+    const s = getActiveMspSession();
+    if (s && s.access) {
+      try { await mspApi(s.server, '/api/v1/auth/logout', {}, s.access); } catch {}
+    }
+    clearMspSession(); global.__mspSessionMemory = null;
+    return { ok: true };
+  });
+}
+registerMspLoginIpc();
 
 // 元数据请求队列（串行处理，防止并发限流）
 const metaQueue = [];
@@ -4606,6 +4793,15 @@ if (!gotSingleLock) {
   app.whenReady().then(async () => {
     await libraryDb.init(app.getPath('userData'));
     if (await maybeApplyPendingUpdate()) return;
+    // MSP Music 服务器自动登录：仅决定 createWindow 还是 createMspLoginWindow，
+    // 不提前 return——后续插件/托盘/协议 handler 必须全部初始化
+    let mspNeedLogin = false;
+    try {
+      mspNeedLogin = !(await mspAutoLogin());
+    } catch (e) {
+      console.warn('[msp-login] 自动登录检查失败，走登录窗口:', e.message);
+      mspNeedLogin = true;
+    }
     // 插件系统在曲库就绪后加载；插件失败不影响主程序启动
     try {
       pluginHost.init({
@@ -4640,8 +4836,15 @@ if (!gotSingleLock) {
       callback({ requestHeaders: details.requestHeaders });
     });
 
-    createWindow();
-    createTray();
+    // 登录流程：需要登录先出登录窗口（登录成功后 msp-login:finish 里 createWindow）；
+    // 已自动登录则直接进主窗口
+    if (mspNeedLogin) {
+      createMspLoginWindow();
+      createTray();
+    } else {
+      createWindow();
+      createTray();
+    }
     // bilistream 协议：带 Referer 拉取 B站视频流，并转发 Range 等请求头以支持拖动
     protocol.handle('bilistream', async (request) => {
       try {

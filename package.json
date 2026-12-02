@@ -34,6 +34,8 @@
       "main.js",
       "preload.js",
       "login-preload.js",
+      "msp-login.html",
+      "msp-login-preload.js",
       "index.html",
       "ui-shell.css",
       "mpv-engine.js",
