@@ -37,7 +37,7 @@ pub fn list_devices() -> Result<Vec<DeviceItem>, String> {
         let name = device.get_friendlyname().map_err(|e| e.to_string())?;
         list.push(DeviceItem { id: format!("wasapi/{id}"), name });
     }
-    wasapi::deinitialize();
+    unsafe { wasapi::deinitialize(); }
     Ok(list)
 }
 
@@ -250,7 +250,7 @@ fn run_output_inner(
     }
 
     let _ = audio_client.stop_stream();
-    wasapi::deinitialize();
+    unsafe { wasapi::deinitialize(); }
     Ok(())
 }
 
@@ -456,7 +456,7 @@ pub fn self_test() -> Result<(), String> {
     // 等缓冲播完
     std::thread::sleep(Duration::from_millis(500));
     let _ = ac.stop_stream();
-    wasapi::deinitialize();
+    unsafe { wasapi::deinitialize(); }
     println!(
         "{}",
         json!({"selftest": {"exclusive": used_exclusive, "samplerate": rate, "channels": 2, "bits": if used_exclusive { wf.get_validbitspersample() } else { 32 }}})
