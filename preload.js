@@ -75,8 +75,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineSetBuffer: (profile) => ipcRenderer.invoke('engine:buffer', profile),
   /** 设置低负载模式 */
   engineSetLowPower: (on) => ipcRenderer.invoke('engine:lowpower', on),
-  /** 引擎状态 { available, ready, softvol, error, props } */
+  /** 引擎状态 { available, ready, softvol, error, props, kind, nativeAvailable } */
   engineStatus: () => ipcRenderer.invoke('engine:status'),
+  /** 当前引擎类型：'mpv' | 'native' */
+  engineKind: () => ipcRenderer.invoke('engine:kind'),
+  /** 切换引擎：'mpv'（默认）| 'native'（自研 Rust） */
+  engineSetKind: (kind) => ipcRenderer.invoke('engine:setKind', kind),
   /** 选择 FIR 卷积脉冲响应文件，返回路径或 null */
   pickIrFile: () => ipcRenderer.invoke('pick-ir-file'),
   /** 选择 APO 配置文件，返回 { path, content } 或 null */

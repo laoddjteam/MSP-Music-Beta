@@ -1,0 +1,36 @@
+[package]
+name = "msp-audio-engine"
+version = "0.1.0"
+edition = "2021"
+description = "MSP Music bit-perfect audio engine (WASAPI/ALSA exclusive, DSD DoP, full DSP chain)"
+
+[[bin]]
+name = "msp-audio-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 解码:FLAC/WAV/MP3/AAC-LC/ALAC/Vorbis/AIFF/MP4/MKV
+# feature 名以 symphonia 0.5.4 文档为准；rustle 不存在于 0.5.4，
+# opt-simd 会额外拉 rustfft，M1 先不启用（标量解码足够，减少编译面）
+symphonia = { version = "0.5", default-features = false, features = [
+    "flac", "wav", "mp3", "aac", "alac", "vorbis", "ogg", "isomp4", "mkv", "aiff",
+] }
+
+# SPSC 环形缓冲（解码线程 → 输出线程）
+ringbuf = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+
+# M5 才接入 ALSA 后端；当前 Windows 优先，暂不引入未验证的 alsa 依赖
+# [target.'cfg(target_os = "linux")'.dependencies]
+# alsa = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

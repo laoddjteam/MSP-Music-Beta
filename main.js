@@ -16,6 +16,21 @@ const url = require('url');
 const { spawn, spawnSync } = require('child_process');
 const mmRaw = require('music-metadata');
 const mpvEngine = require('./mpv-engine');
+const nativeEngine = require('./native-engine');
+// 默认 mpv；用户可在设置里切换到自研 Rust 引擎，随时回退
+let engineKind = 'mpv';
+let activeEngine = mpvEngine;
+function setEngineKind(kind) {
+  const next = kind === 'native' ? nativeEngine : mpvEngine;
+  if (next === activeEngine) return engineKind;
+  const prev = activeEngine;
+  prev.removeAllListeners();
+  prev.quit().catch(() => {});
+  activeEngine = next;
+  engineKind = next === nativeEngine ? 'native' : 'mpv';
+  bindEngineEvents(activeEngine);
+  return engineKind;
+}
 const libraryDb = require('./db');
 const pluginHost = require('./plugin-host').host;
 const updateState = require('./update-state');
@@ -3496,7 +3511,8 @@ function scheduleSaveShard(shardId) {
 app.on('before-quit', () => {
   isQuiting = true; // 确保托盘模式下 quit 不被 close 拦截
   try { libraryDb.close(); } catch (err) { console.warn(`[db] 关闭失败: ${err.message}`); }
-  mpvEngine.quit();  // 关停 mpv 引擎，释放独占设备
+  mpvEngine.quit();    // 关停 mpv 引擎，释放独占设备
+  nativeEngine.quit(); // 关停自研 Rust 引擎（未启动也是空操作）
   hwVolume.stop();   // 关闭硬件音量控制进程
   for (const [shardId, shard] of metaShards) {
     if (!shard.dirty) continue;
@@ -4184,23 +4200,35 @@ function engineBroadcast(payload) {
     mainWindow.webContents.send('engine:event', payload);
   }
 }
-mpvEngine.on('progress', (p) => engineBroadcast({ type: 'progress', ...p }));
-mpvEngine.on('params', (p) => engineBroadcast({ type: 'params', ...p }));
-mpvEngine.on('ended', () => engineBroadcast({ type: 'ended' }));
-mpvEngine.on('start-file', () => engineBroadcast({ type: 'start-file' }));
-mpvEngine.on('track-change', (p) => engineBroadcast({ type: 'track-change', path: p && p.path }));
-mpvEngine.on('file-error', (msg) => engineBroadcast({ type: 'file-error', message: msg }));
-mpvEngine.on('log', (line) => console.log('[mpv]', line));
-mpvEngine.on('exit', () => engineBroadcast({ type: 'engine-exit' }));
+function bindEngineEvents(engine) {
+  engine.on('progress', (p) => engineBroadcast({ type: 'progress', ...p }));
+  engine.on('params', (p) => engineBroadcast({ type: 'params', ...p }));
+  engine.on('ended', () => engineBroadcast({ type: 'ended' }));
+  engine.on('start-file', () => engineBroadcast({ type: 'start-file' }));
+  engine.on('track-change', (p) => engineBroadcast({ type: 'track-change', path: p && p.path }));
+  engine.on('file-error', (msg) => engineBroadcast({ type: 'file-error', message: msg }));
+  engine.on('loaded', (p) => engineBroadcast({ type: 'loaded', path: p }));
+  engine.on('log', (line) => console.log('[' + engineKind + ']', line));
+  engine.on('exit', () => engineBroadcast({ type: 'engine-exit' }));
+}
+bindEngineEvents(activeEngine);
 
-ipcMain.handle('engine:status', () => mpvEngine.status());
-ipcMain.handle('engine:devices', () => mpvEngine.listDevices());
+ipcMain.handle('engine:kind', () => engineKind);
+ipcMain.handle('engine:setKind', async (_e, kind) => {
+  const k = setEngineKind(kind);
+  return { ok: true, kind: k };
+});
+ipcMain.handle('engine:status', () => {
+  const s = activeEngine.status();
+  return { ...s, kind: engineKind, nativeAvailable: nativeEngine.available() };
+});
+ipcMain.handle('engine:devices', () => activeEngine.listDevices());
 ipcMain.handle('engine:play', async (_e, opts) => {
   try {
     const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
-    if (device) await mpvEngine.useDevice(device);
-    if (typeof softvol === 'boolean') await mpvEngine.start({ softvol });
-    await mpvEngine.load(file, { exclusive, start, end });
+    if (device) await activeEngine.useDevice(device);
+    if (typeof softvol === 'boolean') await activeEngine.start({ softvol });
+    await activeEngine.load(file, { exclusive, start, end });
     return { ok: true };
   } catch (err) {
     console.error('[engine:play]', err.message);
@@ -4212,31 +4240,31 @@ ipcMain.handle('engine:append', async (_e, opts) => {
   try {
     const { path: file, start, end } = opts || {};
     if (!file) return { ok: false, error: '缺少文件路径' };
-    const appended = await mpvEngine.append(file, { start, end });
+    const appended = await activeEngine.append(file, { start, end });
     return appended ? { ok: true } : { ok: false, error: '引擎未运行' };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
-ipcMain.handle('engine:pause', (_e, p) => mpvEngine.setPaused(!!p));
-ipcMain.handle('engine:seek', (_e, t) => mpvEngine.seek(t));
-ipcMain.handle('engine:stop', () => mpvEngine.stop());
-ipcMain.handle('engine:volume', (_e, v) => mpvEngine.setVolume(v));
-ipcMain.handle('engine:mute', (_e, m) => mpvEngine.setMuted(m));
+ipcMain.handle('engine:pause', (_e, p) => activeEngine.setPaused(!!p));
+ipcMain.handle('engine:seek', (_e, t) => activeEngine.seek(t));
+ipcMain.handle('engine:stop', () => activeEngine.stop());
+ipcMain.handle('engine:volume', (_e, v) => activeEngine.setVolume(v));
+ipcMain.handle('engine:mute', (_e, m) => activeEngine.setMuted(m));
 ipcMain.handle('engine:dsp', async (_e, cfg) => {
-  try { const af = await mpvEngine.setDsp(cfg); return { ok: true, af }; }
+  try { const af = await activeEngine.setDsp(cfg); return { ok: true, af }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
 ipcMain.handle('engine:replaygain', async (_e, cfg) => {
-  try { const r = await mpvEngine.setReplayGain(cfg || {}); return { ok: true, ...r }; }
+  try { const r = await activeEngine.setReplayGain(cfg || {}); return { ok: true, ...r }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
 ipcMain.handle('engine:buffer', async (_e, profile) => {
-  try { const r = await mpvEngine.setBufferProfile(profile); return { ok: true, ...r }; }
+  try { const r = await activeEngine.setBufferProfile(profile); return { ok: true, ...r }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
 ipcMain.handle('engine:lowpower', async (_e, on) => {
-  try { const r = await mpvEngine.setLowPower(!!on); return { ok: true, ...r }; }
+  try { const r = await activeEngine.setLowPower(!!on); return { ok: true, ...r }; }
   catch (err) { return { ok: false, error: err.message }; }
 });
 

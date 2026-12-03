@@ -7334,22 +7334,50 @@ import { scoreMvResults } from '../lib/match.mjs';
       if (wasPlaying) audio.play().catch(() => {});
     }
 
-    /** 刷新引擎可用性显示 */
+    /** 刷新引擎可用性显示（mpv / 自研 Rust） */
     async function renderEngineStatus() {
       const el = $('bp-engine-status');
+      const sel = $('bp-engine-kind');
       try {
         const st = await electronAPI.engineStatus();
+        const kind = st && st.kind === 'native' ? 'native' : 'mpv';
+        if (sel) sel.value = kind;
         if (st && st.available) {
-          el.textContent = st.ready ? '● 引擎就绪（mpv / FFmpeg 解码核心）' : '● 引擎可用，等待播放';
+          const label = kind === 'native' ? '自研 Rust 引擎' : 'mpv / FFmpeg 解码核心';
+          el.textContent = st.ready ? `● ${label} 就绪` : `● ${label} 可用，等待播放`;
           el.style.color = '#16a34a';
           if (st.error) el.title = st.error;
         } else {
-          el.textContent = '● 未检测到 mpv 引擎（bin/mpv/mpv.exe），将使用常规输出';
+          const hint = kind === 'native'
+            ? '未检测到 Rust 引擎（bin/engine/msp-audio-engine.exe），请先运行 npm run build:engine'
+            : '未检测到 mpv 引擎（bin/mpv/mpv.exe），将使用常规输出';
+          el.textContent = '● ' + hint;
           el.style.color = '#ef4444';
         }
       } catch {
         el.textContent = '● 引擎状态未知';
         el.style.color = '#ef4444';
+      }
+    }
+
+    /** 切换音频引擎（切换后重启当前播放以应用） */
+    async function onEngineKindChange(e) {
+      const kind = e.target.value === 'native' ? 'native' : 'mpv';
+      try {
+        const r = await electronAPI.engineSetKind(kind);
+        if (!r || !r.ok) throw new Error('切换失败');
+        if (kind === 'native') {
+          const st = await electronAPI.engineStatus();
+          if (!st || !st.nativeAvailable) {
+            showToast && showToast('自研 Rust 引擎尚未构建，请先运行 npm run build:engine');
+          }
+        }
+        await renderEngineStatus();
+        if (bpCfg.enabled) await restartCurrentPlayback();
+      } catch (err) {
+        e.target.value = 'mpv';
+        showToast && showToast('引擎切换失败：' + err.message);
+        await renderEngineStatus();
       }
     }
 
@@ -7638,6 +7666,12 @@ import { scoreMvResults } from '../lib/match.mjs';
       $('bp-buffer').value = bpCfg.bufferProfile || 'balanced';
       $('bp-lowpower').checked = !!bpCfg.lowPower;
       syncHwVolUI(false);
+      // 引擎切换下拉框（只绑定一次）
+      const kindSel = $('bp-engine-kind');
+      if (kindSel && !kindSel._bound) {
+        kindSel._bound = true;
+        kindSel.addEventListener('change', onEngineKindChange);
+      }
       renderEngineStatus();
       renderEngineOutputInfo();
     }

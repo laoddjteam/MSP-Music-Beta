@@ -621,6 +621,15 @@
                   <input type="checkbox" id="bp-softvol" class="bp-switch">
                 </div>
               </div>
+              <div class="setting-row">
+                <span>音频引擎<span style="color: var(--text-muted); font-size: 12px; display: block;">mpv（默认，成熟稳定）｜ 自研 Rust（实验性，需先构建）</span></span>
+                <div class="sr-right">
+                  <select id="bp-engine-kind" style="background: var(--bg-secondary, #f5f5f7); color: var(--text, #111); border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer;">
+                    <option value="mpv">mpv</option>
+                    <option value="native">自研 Rust</option>
+                  </select>
+                </div>
+              </div>
               <div id="bp-engine-status" style="font-size: 12.5px; margin-top: 10px; color: var(--text-muted);"></div>
               <div id="bp-out-info" style="font-size: 12.5px; margin-top: 4px; color: var(--text-muted); display: none;"></div>
             </div>

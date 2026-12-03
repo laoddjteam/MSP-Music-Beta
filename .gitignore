@@ -25,3 +25,9 @@ fnos/*.fpk
 fnos/fnpack.exe
 fnos/fnpack-*.txt
 msp-server/.admin-test/
+
+# Rust 引擎编译产物（由 npm run build:engine 生成）
+/msp-audio-engine/target/
+/bin/engine/*.exe
+!bin/engine/
+!bin/engine/.gitkeep
