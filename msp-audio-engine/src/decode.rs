@@ -71,7 +71,7 @@ fn open_reader(path: &str) -> Result<Box<dyn FormatReader>, String> {
     }
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let probed = default::get_probe()
-        .format(&hint, mss, &FormatOptions::default())
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
         .map_err(|e| format!("无法识别文件格式: {e}"))?;
     Ok(probed.format)
 }
