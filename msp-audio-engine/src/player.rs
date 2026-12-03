@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -266,11 +266,28 @@ impl Player {
         };
         let dec_stop = stop.clone();
         let dec_done = decoder_done.clone();
-        let dec_ev = self.ev.clone();
+        let ev_to_value = self.ev.clone();
+        let (dec_msg_tx, dec_msg_rx) = channel::<decode::DecodeMsg>();
+        // 把解码线程的 DecodeMsg 转成统一的 Value 事件
+        let _msg_thread = std::thread::Builder::new()
+            .name("msp-decode-msg".into())
+            .spawn(move || {
+                for m in dec_msg_rx {
+                    match m {
+                        decode::DecodeMsg::Ready { src_rate, src_channels } => {
+                            let _ = ev_to_value.send(json!({"log": format!("解码就绪: {}Hz {}ch", src_rate, src_channels)}));
+                        }
+                        decode::DecodeMsg::Error(e) => {
+                            let _ = ev_to_value.send(json!({"ev": "file-error", "message": e}));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("启动解码消息线程失败: {e}"))?;
         let dec_thread = std::thread::Builder::new()
             .name("msp-decode".into())
             .spawn(move || {
-                let ok = decode::decode_thread(session, prod, dec_stop, dec_ev);
+                let ok = decode::decode_thread(session, prod, dec_stop, dec_msg_tx);
                 if let Ok(true) = ok {
                     dec_done.store(true, Ordering::Relaxed);
                 }

@@ -22,10 +22,10 @@ pub struct DeviceItem {
 }
 
 pub fn list_devices() -> Result<Vec<DeviceItem>, String> {
-    wasapi::initialize_mta().map_err(|e| e.to_string())?;
+    if wasapi::initialize_mta().is_err() { return Err("COM MTA 初始化失败".into()); }
     let enumerator = wasapi::DeviceEnumerator::new().map_err(|e| e.to_string())?;
     let coll = enumerator
-        .get_device_collection(&wasapi::Direction::Render)
+        .get_device_collection(wasapi::Direction::Render)
         .map_err(|e| e.to_string())?;
     let mut list = vec![DeviceItem {
         id: "auto".to_string(),
@@ -74,7 +74,7 @@ pub fn run_output_thread(
     events: Sender<Value>,
     opened_tx: Sender<Result<OutParams, String>>,
 ) {
-    let result = run_output_inner(&open, &controls, consumer_rx, &events);
+    let result = run_output_inner(&open, &controls, consumer_rx, &events, &opened_tx);
     if let Err(e) = result {
         let _ = opened_tx.send(Err(e.clone()));
         let _ = events.send(json!({"ev": "file-error", "message": e}));
@@ -86,13 +86,14 @@ fn run_output_inner(
     controls: &OutputControls,
     consumer_rx: Receiver<HeapCons<u8>>,
     events: &Sender<Value>,
+    opened_tx: &Sender<Result<OutParams, String>>,
 ) -> Result<(), String> {
-    wasapi::initialize_mta().map_err(|e| e.to_string())?;
+    if wasapi::initialize_mta().is_err() { return Err("COM MTA 初始化失败".into()); }
 
     let enumerator = wasapi::DeviceEnumerator::new().map_err(|e| e.to_string())?;
     let device = if open.device_id == "auto" {
         enumerator
-            .get_default_device(&wasapi::Direction::Render)
+            .get_default_device(wasapi::Direction::Render)
             .map_err(|e| format!("无法打开默认设备: {e}"))?
     } else {
         let endpoint_id = open.device_id.strip_prefix("wasapi/").unwrap_or(&open.device_id);
@@ -113,11 +114,13 @@ fn run_output_inner(
                         open.samplerate, open.channels
                     )
                 }));
-                shared_format(&mut audio_client, open)?
+                let (wf, fmt) = shared_format(&mut audio_client, open)?;
+                (wf, fmt, false)
             }
         }
     } else {
-        shared_format(&mut audio_client, open)?
+        let (wf, fmt) = shared_format(&mut audio_client, open)?;
+        (wf, fmt, false)
     };
 
     let blockalign = waveformat.get_blockalign() as usize;
@@ -155,7 +158,7 @@ fn run_output_inner(
         for p in periods {
             let m = wasapi::StreamMode::PollingExclusive { period_hns: p, buffer_duration_hns: p };
             if audio_client
-                .initialize_client(&waveformat, &wasapi::Direction::Render, m, None)
+                .initialize_client(&waveformat, wasapi::Direction::Render, m, None)
                 .is_ok()
             {
                 initialized = true;
@@ -163,7 +166,7 @@ fn run_output_inner(
             }
         }
     } else if audio_client
-        .initialize_client(&waveformat, &wasapi::Direction::Render, mode, None)
+        .initialize_client(&waveformat, wasapi::Direction::Render, mode, None)
         .is_ok()
     {
         initialized = true;
@@ -263,7 +266,7 @@ fn write_with_gain(
     let needs_gain = muted || (vol - 100.0).abs() > f64::EPSILON;
     if needs_gain {
         // 有增益需求时走 f32 域（与 mpv softvol 等价；softvol=false 时 renderer 从不发音量命令）
-        let gain = if muted { 0.0 } else { vol / 100.0 };
+        let gain = if muted { 0.0f32 } else { (vol / 100.0) as f32 };
         apply_gain(buf, fmt, gain);
     }
     render_client
@@ -317,7 +320,7 @@ fn negotiate_exclusive(
         let wf = wasapi::WaveFormat::new(
             store,
             valid,
-            &st,
+            st,
             open.samplerate as usize,
             open.channels as usize,
             None,
@@ -350,7 +353,7 @@ fn shared_format(
     let wf = wasapi::WaveFormat::new(
         32,
         32,
-        &wasapi::SampleType::Float,
+        wasapi::SampleType::Float,
         open.samplerate as usize,
         open.channels as usize,
         None,
@@ -360,10 +363,10 @@ fn shared_format(
 
 /// 自检：默认设备播放 3 秒 1kHz 正弦，验证独占输出路径。
 pub fn self_test() -> Result<(), String> {
-    wasapi::initialize_mta().map_err(|e| e.to_string())?;
+    if wasapi::initialize_mta().is_err() { return Err("COM MTA 初始化失败".into()); }
     let enumerator = wasapi::DeviceEnumerator::new().map_err(|e| e.to_string())?;
     let device = enumerator
-        .get_default_device(&wasapi::Direction::Render)
+        .get_default_device(wasapi::Direction::Render)
         .map_err(|e| e.to_string())?;
     let mut ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
 
@@ -377,7 +380,7 @@ pub fn self_test() -> Result<(), String> {
             SampleFmt::S32 => (32, 32, wasapi::SampleType::Int),
             SampleFmt::F32 => (32, 32, wasapi::SampleType::Float),
         };
-        let wf = wasapi::WaveFormat::new(store, valid, &st, rate as usize, 2, None);
+        let wf = wasapi::WaveFormat::new(store, valid, st, rate as usize, 2, None);
         if let Ok(accepted) = ac.is_supported_exclusive_with_quirks(&wf) {
             if accepted.get_samplespersec() == rate {
                 chosen = Some(accepted);
@@ -390,7 +393,7 @@ pub fn self_test() -> Result<(), String> {
         Some(wf) => wf,
         None => {
             used_exclusive = false;
-            wasapi::WaveFormat::new(32, 32, &wasapi::SampleType::Float, rate as usize, 2, None)
+            wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, rate as usize, 2, None)
         }
     };
     let blockalign = wf.get_blockalign() as usize;
@@ -404,7 +407,7 @@ pub fn self_test() -> Result<(), String> {
     } else {
         wasapi::StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 400_000 }
     };
-    ac.initialize_client(&wf, &wasapi::Direction::Render, mode, None)
+    ac.initialize_client(&wf, wasapi::Direction::Render, mode, None)
         .map_err(|e| format!("初始化失败: {e}"))?;
     let rc = ac.get_audiorenderclient().map_err(|e| e.to_string())?;
     ac.start_stream().map_err(|e| e.to_string())?;
