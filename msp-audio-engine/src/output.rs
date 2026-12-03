@@ -361,58 +361,81 @@ fn shared_format(
     Ok((wf, SampleFmt::F32))
 }
 
-/// 自检：默认设备播放 3 秒 1kHz 正弦，验证独占输出路径。
+/// 自检：默认设备播放 3 秒 1kHz 正弦（独占优先，失败回退共享）。
 pub fn self_test() -> Result<(), String> {
     if wasapi::initialize_mta().is_err() { return Err("COM MTA 初始化失败".into()); }
     let enumerator = wasapi::DeviceEnumerator::new().map_err(|e| e.to_string())?;
     let device = enumerator
         .get_default_device(wasapi::Direction::Render)
         .map_err(|e| e.to_string())?;
-    let mut ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
-
     let rate = 44100u32;
-    let mut used_exclusive = false;
-    let mut chosen: Option<wasapi::WaveFormat> = None;
-    for fmt in [SampleFmt::S24In32, SampleFmt::F32, SampleFmt::S16] {
-        let (store, valid, st) = match fmt {
-            SampleFmt::S16 => (16usize, 16usize, wasapi::SampleType::Int),
-            SampleFmt::S24In32 => (32, 24, wasapi::SampleType::Int),
-            SampleFmt::S32 => (32, 32, wasapi::SampleType::Int),
-            SampleFmt::F32 => (32, 32, wasapi::SampleType::Float),
-        };
-        let wf = wasapi::WaveFormat::new(store, valid, st, rate as usize, 2, None);
-        if let Ok(accepted) = ac.is_supported_exclusive_with_quirks(&wf) {
-            if accepted.get_samplespersec() == rate {
-                chosen = Some(accepted);
-                used_exclusive = true;
-                break;
+
+    // 独占：按 S16/F32/S24 顺序探测设备可接受格式
+    let mut selected: Option<(wasapi::WaveFormat, bool)> = None;
+    {
+        let mut ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
+        for fmt in [SampleFmt::S16, SampleFmt::F32, SampleFmt::S24In32] {
+            let (store, valid, st) = match fmt {
+                SampleFmt::S16 => (16usize, 16usize, wasapi::SampleType::Int),
+                SampleFmt::S24In32 => (32, 24, wasapi::SampleType::Int),
+                SampleFmt::F32 => (32, 32, wasapi::SampleType::Float),
+                _ => continue,
+            };
+            let wf = wasapi::WaveFormat::new(store, valid, st, rate as usize, 2, None);
+            if let Ok(accepted) = ac.is_supported_exclusive_with_quirks(&wf) {
+                if accepted.get_samplespersec() == rate && accepted.get_nchannels() == 2 {
+                    selected = Some((accepted, true));
+                    break;
+                }
             }
         }
     }
-    let wf = match chosen {
-        Some(wf) => wf,
-        None => {
-            used_exclusive = false;
-            wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, rate as usize, 2, None)
-        }
-    };
-    let blockalign = wf.get_blockalign() as usize;
+    // 独占不可用 → 共享模式 F32（autoconvert）
+    if selected.is_none() {
+        selected = Some((wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, rate as usize, 2, None), false));
+    }
+    let (wf, exclusive) = selected.unwrap();
 
-    let mode = if used_exclusive {
+    // 独占用 EventsExclusive（官方示例推荐，避免轮询模式 buffer 对齐问题）
+    // 每个 AudioClient 只能 Initialize 一次，所以新建 client 避免重试时状态污染
+    let mut ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
+    let mode = if exclusive {
         let (_def_period, min_period) = ac.get_device_period().map_err(|e| e.to_string())?;
         let period = ac
             .calculate_aligned_period_near(200_000.max(min_period * 3 / 2), Some(128), &wf)
             .map_err(|e| e.to_string())?;
-        wasapi::StreamMode::PollingExclusive { period_hns: period, buffer_duration_hns: period }
+        wasapi::StreamMode::EventsExclusive { period_hns: period }
     } else {
         wasapi::StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 400_000 }
     };
-    ac.initialize_client(&wf, wasapi::Direction::Render, mode, None)
-        .map_err(|e| format!("初始化失败: {e}"))?;
+    if let Err(e) = ac.initialize_client(&wf, wasapi::Direction::Render, mode, None) {
+        // 独占初始化失败 → 新建 client 走共享模式
+        if exclusive {
+            let wf_shared = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, rate as usize, 2, None);
+            let mut ac2 = device.get_iaudioclient().map_err(|e| e.to_string())?;
+            ac2.initialize_client(&wf_shared, wasapi::Direction::Render,
+                wasapi::StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 400_000 }, None)
+                .map_err(|e2| format!("独占初始化失败({e})，共享模式也失败({e2})"))?;
+            return self_test_render(ac2, wf_shared, rate, false);
+        }
+        return Err(format!("初始化失败: {e}"));
+    }
+    self_test_render(ac, wf, rate, exclusive)
+}
+
+/// 自检实际渲染（ac 已 Initialize）
+fn self_test_render(
+    mut ac: wasapi::AudioClient,
+    wf: wasapi::WaveFormat,
+    rate: u32,
+    exclusive: bool,
+) -> Result<(), String> {
+    let blockalign = wf.get_blockalign() as usize;
+    let is_float = wf.get_subformat().map(|s| s == wasapi::SampleType::Float).unwrap_or(false);
+    let valid_bits = wf.get_validbitspersample();
     let rc = ac.get_audiorenderclient().map_err(|e| e.to_string())?;
     ac.start_stream().map_err(|e| e.to_string())?;
 
-    // 生成 3 秒 1kHz 正弦（-12dBFS），按实际格式写
     let total_frames = rate as usize * 3;
     let mut frame = 0usize;
     let mut phase = 0.0f64;
@@ -423,43 +446,27 @@ pub fn self_test() -> Result<(), String> {
         for i in 0..n {
             let s = (phase * std::f64::consts::TAU).sin() as f32 * 0.25;
             phase += 1000.0 / rate as f64;
-            // 按「容器位深 + 有效位 + 样本类型」写字节，避免把 float 格式当整数
-            let is_float = wf.get_subformat().map(|s| s == wasapi::SampleType::Float).unwrap_or(false);
-            let valid_bits = wf.get_validbitspersample();
             for ch in 0..2 {
-                match wf.get_bitspersample() {
-                    16 if !is_float => {
-                        let q = (s * 32767.0).round() as i16;
-                        let off = (i * 2 + ch) * 2;
-                        buf[off..off + 2].copy_from_slice(&q.to_le_bytes());
-                    }
-                    _ if is_float => {
-                        // IEEE-754 float：直接写缩放后的浮点值
-                        let off = (i * 2 + ch) * 4;
-                        buf[off..off + 4].copy_from_slice(&s.to_le_bytes());
-                    }
-                    _ => {
-                        // 32-bit 容器装 24-bit 有效位时左移 8 位（高位对齐）
-                        let full = (s * 2147483647.0).round() as i32;
-                        let q = if valid_bits == 24 { full << 8 } else { full };
-                        let off = (i * 2 + ch) * 4;
-                        buf[off..off + 4].copy_from_slice(&q.to_le_bytes());
-                    }
+                let off = (i * 2 + ch) * blockalign / 2;
+                if is_float {
+                    buf[off..off + 4].copy_from_slice(&s.to_le_bytes());
+                } else if wf.get_bitspersample() == 16 {
+                    let q = (s * 32767.0).round() as i16;
+                    buf[off..off + 2].copy_from_slice(&q.to_le_bytes());
+                } else {
+                    let full = (s * 2147483647.0).round() as i32;
+                    let q = if valid_bits == 24 { full << 8 } else { full };
+                    buf[off..off + 4].copy_from_slice(&q.to_le_bytes());
                 }
             }
         }
         rc.write_to_device(&buf, None).map_err(|e| e.to_string())?;
         frame += n;
-        // 输出快于实时（一次性写满缓冲），按周期节奏推进
         std::thread::sleep(Duration::from_millis(4));
     }
-    // 等缓冲播完
     std::thread::sleep(Duration::from_millis(500));
     let _ = ac.stop_stream();
     unsafe { wasapi::deinitialize(); }
-    println!(
-        "{}",
-        json!({"selftest": {"exclusive": used_exclusive, "samplerate": rate, "channels": 2, "bits": if used_exclusive { wf.get_validbitspersample() } else { 32 }}})
-    );
+    println!("{}", json!({"selftest": {"exclusive": exclusive, "samplerate": rate, "channels": 2, "bits": wf.get_validbitspersample()}}));
     Ok(())
 }
