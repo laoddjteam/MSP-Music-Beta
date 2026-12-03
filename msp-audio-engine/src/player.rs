@@ -34,6 +34,7 @@ pub struct Player {
 }
 
 /// 一次播放会话的全部线程与控制句柄
+#[allow(dead_code)]
 struct Playback {
     path: String,
     exclusive: bool,

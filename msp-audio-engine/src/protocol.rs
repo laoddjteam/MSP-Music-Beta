@@ -16,6 +16,7 @@ pub struct Request {
     pub args: Value,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Serialize)]
 pub struct Response {
     pub id: u64,
@@ -26,6 +27,7 @@ pub struct Response {
     pub error: Option<String>,
 }
 
+#[allow(dead_code)]
 impl Response {
     pub fn ok(id: u64, data: Value) -> Self {
         Self { id, ok: true, data: Some(data), error: None }

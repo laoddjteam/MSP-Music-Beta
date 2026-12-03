@@ -91,6 +91,7 @@ pub struct DecodeSession {
     pub end: Option<f64>,
     /// 设备协商结果：解码输出目标
     pub out_fmt: SampleFmt,
+    #[allow(dead_code)]
     pub out_rate: u32,
     pub out_channels: u16,
 }
