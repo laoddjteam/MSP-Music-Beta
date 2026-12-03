@@ -439,10 +439,6 @@ fn self_test_render(
     let is_float = wf.get_subformat().map(|s| s == wasapi::SampleType::Float).unwrap_or(false);
     let valid_bits = wf.get_validbitspersample();
     let rc = ac.get_audiorenderclient().map_err(|e| e.to_string())?;
-    // 先填满缓冲再 start，避免启动瞬间欠载
-    let init_frames = ac.get_available_space_in_frames().map_err(|e| e.to_string())? as usize;
-    let silence = vec![0u8; init_frames * blockalign];
-    rc.write_to_device(&silence, None).map_err(|e| e.to_string())?;
     ac.start_stream().map_err(|e| e.to_string())?;
 
     let total_frames = rate as usize * 3;
@@ -450,7 +446,12 @@ fn self_test_render(
     let mut phase = 0.0f64;
     let chunk_frames = 2000usize;
     while frame < total_frames {
-        let n = chunk_frames.min(total_frames - frame);
+        let available = ac.get_available_space_in_frames().map_err(|e| e.to_string())? as usize;
+        if available == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        let n = chunk_frames.min(available).min(total_frames - frame);
         let mut buf = vec![0u8; n * blockalign];
         for i in 0..n {
             let s = (phase * std::f64::consts::TAU).sin() as f32 * 0.25;
