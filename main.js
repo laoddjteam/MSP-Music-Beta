@@ -291,6 +291,8 @@ function openMspLoginWindow() {
 }
 function registerMspLoginIpc() {
   ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
+  // 在文件管理器中显示文件
+  ipcMain.handle('reveal-path', (_e, p) => { try { shell.showItemInFolder(String(p || '')); return { ok: true }; } catch { return { ok: false }; } });
   // 渲染层引擎调试日志 → 落盘
   ipcMain.on('engine:debug', (_e, msg) => engineDebugLog('[renderer] ' + msg));
   // 从设置页打开登录窗口（清「跳过」标记）

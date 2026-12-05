@@ -1,9 +1,8 @@
 # MSP Music 完整手册
 
-[🏠 返回主页](../README.md) | **当前版本：v26.11.28（Beta）**
+[🏠 返回主页](../README.md) | **当前版本：v26.12.3（Beta）**
 
 > 本手册面向两类读者：普通用户按第一、二篇使用；开发者按第三篇「想做什么 → 改哪个文件」直接动手。
-> 架构决策与验收指标见同目录 [《插件系统与服务器端架构设计》](./Plugin-System-and-Renderer-Refactor.md)。
 
 ---
 
@@ -13,32 +12,24 @@
 
 1. [这是什么软件](#一这是什么软件)
 2. [快速开始](#二快速开始)
-3. [功能详解](#三功能详解)
-4. [在线音源与 B站 MV](#四在线音源与-b站-mv)
-5. [常见问题 FAQ](#五常见问题-faq)
+3. [音频引擎与 Bit-perfect](#三音频引擎与-bit-perfect)
+4. [曲库 · 歌手 · 搜索](#四曲库--歌手--搜索)
+5. [MSP 服务器账号](#五msp-服务器账号)
+6. [外观与个性化](#六外观与个性化)
+7. [常见问题 FAQ](#七常见问题-faq)
 
 **第二篇：服务器与插件**
 
-6. [独立服务器 msp-server](#六独立服务器-msp-server)
-7. [插件系统](#七插件系统)
-8. [原位更新机制](#八原位更新机制)
+8. [MSP Server 部署与运维](#八msp-server-部署与运维)
+9. [管理台功能](#九管理台功能)
+10. [插件系统](#十插件系统)
 
 **第三篇：开发篇**
 
-9. [架构心智模型](#九架构心智模型)
-10. [文件职责地图](#十文件职责地图)
-11. [想改什么效果 → 动哪里](#十一想改什么效果--动哪里)
-12. [开发环境、构建与测试](#十二开发环境构建与测试)
-13. [调试方法](#十三调试方法)
-14. [持久化数据清单](#十四持久化数据清单)
-15. [验证清单](#十五验证清单)
-
-**附录**
-
-- [附录 A：支持的音频格式](#附录-a支持的音频格式)
-- [附录 B：快捷键](#附录-b快捷键)
-- [附录 C：术语表](#附录-c术语表)
-- [免责声明与开源声明](#免责声明与开源声明)
+11. [架构心智模型](#十一架构心智模型)
+12. [文件职责地图](#十二文件职责地图)
+13. [想改什么效果 → 动哪里](#十三想改什么效果--动哪里)
+14. [故障排查工具箱](#十四故障排查工具箱)
 
 ---
 
@@ -46,466 +37,200 @@
 
 ## 一、这是什么软件
 
-MSP Music 是一款以「**本地音乐**」为核心的桌面播放器，同时提供可选的独立服务器：
+MSP Music 是一款「本地优先」的桌面 Hi-Fi 音乐播放器，支持两种使用方式（可随时切换）：
 
-| 组件 | 技术 | 作用 |
-|---|---|---|
-| 桌面端 | Electron 33 + mpv/FFmpeg | 扫描、播放、刮削、歌词、DSP、UI |
-| 独立服务器 | Node.js 22.5+（零运行时依赖） | 账号、曲库、Range 流、凭据保险箱、在线搜歌代理 |
-
-**重要变更**：旧版本的局域网互通（配对码、UDP 发现、附近设备）已**全部删除**。现在只有两种模式：
-
-- **本地模式**：纯单机，不监听任何端口；
-- **服务器模式**：只发出向连接到你自己部署的 `msp-server`。
-
-核心能力：
-
-- 本地扫描、CUE 整轨拆曲、标签与封面读取；
-- 本地 `.lrc` 优先，在线歌词抓取，逐行高亮与简繁转换；
-- mpv 位精确输出、均衡器、混响、Crossfeed、延迟校正；
-- 深浅主题、自定义图片/视频背景、玻璃质感；
-- 网易云 / QQ / 酷狗 / B站在线搜歌与播放（服务端代理或插件）；
-- 插件系统：隔离进程、权限确认、`.mspx` 签名包；
-- 新安装包自动原位升级且不丢数据。
+- **纯本地**：扫描本机/共享文件夹，完全离线可用
+- **云同步**：登录自建的 MSP Server，获得服务器曲库、收藏与播放记录同步、在线刮削
 
 ## 二、快速开始
 
-### 2.1 运行桌面端
+1. `npm install && npm run build:ui && npm start`（或直接运行打包好的安装版）
+2. 首次启动向导：选主题 → 添加音乐文件夹 → 设置关闭行为
+3. 想上云：设置 → 账号 → MSP Music 服务器 → 登录（可先「跳过」，随时回来登录）
+4. 想要 Bit-perfect：设置 → 音频输出 → 打开「启用 Bit-perfect 引擎」（总开关）→ 选引擎 → 播放本地文件
 
-```bash
-git clone https://github.com/sunji621/MSP-Music-Beta.git
-cd MSP-Music-Beta
-npm install
-npm run build:ui      # 构建 dist/renderer.js 与 dist/app.css
-npx electron .
-```
+## 三、音频引擎与 Bit-perfect
 
-打包前把 `mpv.exe` 放到 `bin/mpv/mpv.exe`（约 62 MB，未纳入 Git）：
+### 3.1 两个引擎
 
-```bash
-npm run pack          # 未打包目录
-npm run dist          # 安装包到 release-new/
-```
-
-### 2.2 首次启动
-
-1. 看到「本地使用 / 连接服务器」向导，二选一：
-   - **本地使用**：接着完成五步初始设置（欢迎 → 主题 → 音乐文件夹 → 关闭行为 → 完成）；
-   - **连接服务器**：填 IP/域名 + 账号 + 密码，登录后读取服务器曲库。
-2. 选本地后，在「设置 → 音乐文件夹」添加目录，等待扫描完成。
-3. 点击歌曲播放；空格播放/暂停，方向键切歌与调音量。
-
-### 2.3 服务器最小启动
-
-```bash
-cd msp-server
-node bin/setup.js --account owner --password '至少8位密码'
-npm start
-```
-
-默认监听 `127.0.0.1:18753`，仅本机可访问。公网部署见 [第六节](#六独立服务器-msp-server)。
-
-## 三、功能详解
-
-### 3.1 播放控制
-
-| 操作 | 方式 |
+| 引擎 | 说明 |
 |---|---|
-| 播放/暂停 | 空格、播放按钮 |
-| 上一首/下一首 | ← / → |
-| 音量 | ↑ / ↓ 或进度条 |
-| 全屏播放页 | F 或播放器上的全屏按钮 |
-| 进度跳转 | 拖动播放条 |
-| 倍速、AB 复读 | 播放页工具条 |
+| **自研 Rust**（推荐） | WASAPI 独占/共享输出、FLAC/MP3/AAC/PCM 解码、DSP、ReplayGain、启动预热防吞音 |
+| **mpv / FFmpeg** | 备选方案（需 `bin/mpv/mpv.exe`） |
 
-### 3.2 曲库与文件夹
+- 引擎选择**重启后保持**；只有「启用 Bit-perfect 引擎」总开关打开时引擎才会接管播放
+- 引擎只处理**本地文件**；服务器/在线歌曲走流媒体通道（设计如此）
 
-- 在「设置 → 音乐文件夹」添加目录，支持多个；
-- 扫描结果写入 SQLite，根目录 mtime 未变时跨重启复用缓存；
-- 支持 `.cue` 整轨自动拆分为虚拟子轨；
-- 歌曲行悬浮展开操作节点：播放 / 收藏 / 专辑 / 更多。
+### 3.2 信号路径面板
 
-### 3.3 封面与歌词
+播放栏弹出面板实时显示：来源编码（FLAC/AAC/PCM）、采样率、位深、独占/共享、当前引擎、DSP 状态。Bit-perfect 直通时显示「零处理」。
 
-- 本地同名 `.lrc`、内嵌标签优先；
-- 缺失时按 QQ → 网易 → MusicBrainz/CAA → LRCLIB 顺序刮削；
-- 简繁自动转换，逐行高亮跟随播放；
-- LRCLIB 已做成隔离进程插件，可在「设置 → 插件」管理。
+### 3.3 推荐设置
 
-### 3.4 主题与背景
+| 场景 | 配置 |
+|---|---|
+| 母带直通 | 独占输出 ✓ + DSP 全关 + 音源原生采样率（设备需支持） |
+| 设备不支持独占 | 保持独占开关，引擎自动回退共享模式（非位完美） |
+| 小音量听感 | 软件音量 ✓（独占下系统音量无效） |
 
-- 浅色 / 深色两套完整色板，设置中即时切换；
-- 自定义强调色覆盖整套 `--accent-*` 变量；
-- 支持图片 / 视频背景，自定义背景下所有层级都有底色兜底。
+## 四、曲库 · 歌手 · 搜索
 
-### 3.5 MV 模式
+### 4.1 曲库
+- 设置 → 音乐文件夹：可添加多个（含 SMB/NAS 共享路径）
+- 扫描自动识别 CUE 分轨；元数据（标题/歌手/专辑/封面/歌词）由**服务器刮削**或本地 .lrc 提供
+- 客户端本地曲目会自动匹配服务器刮削结果借用封面
 
-对当前歌曲搜索 B站 MV，支持 1080P DASH 音视频流、弹幕、评论、收藏夹。B站的搜索 / 热门 / 播放地址已迁入隔离插件，其余能力仍由内置实现提供，失败会自动回退。
+### 4.2 歌手页
+- 侧栏「歌手」：左侧歌手列表（官方照片自动刮削，回退曲目封面），右侧歌手详情
+- 歌手名自动合并别名（「宇多田光 (宇多田ヒカル)」≡「宇多田光」）
+- 支持播放全部、查看该歌手所有曲目
 
-## 四、在线音源与 B站 MV
+### 4.3 搜索
+- 回车进入搜索页，聚合多来源：本地 / 服务器 / 网易云 / QQ / 酷狗 / YouTube / Spotify
+- 顶部筛选按钮按来源过滤；服务器来源播放走签名流地址
 
-服务端 `msp-server/src/provider-broker.js` 统一暴露四平台能力：
+### 4.4 卡片快捷菜单
+主页歌曲卡片悬停 → 左上角三点 → 背景虚化 + 功能圆环飞出：
+播放 / 下一首播放 / 收藏 / 查看专辑 / 查看歌手 / 在文件夹中查看 / 歌曲信息（Esc 或点空白关闭）
 
-| 平台 | 搜索 | 播放地址 | 歌词 |
-|---|---|---|---|
-| 网易云 | ✅ | ✅ | ✅ |
-| QQ 音乐 | ✅ | ✅ | ✅ |
-| 酷狗 | ✅ | ✅ | — |
-| B站 | ✅ | ✅ | — |
+## 五、MSP 服务器账号
 
-所有平台 Cookie 都加密存放在服务端保险箱，客户端拿不到原始 Cookie。
+- 登录：服务器地址（如 `192.168.1.134:18753`）+ 账号或邮箱 + 密码
+- 邮箱已验证的账号走「密码 → 滑块 → 邮箱验证码」完整流程；未验证/未配置 SMTP 时自动跳过验证码
+- 退出登录回到本地模式；重新登录自动恢复
+- 所有凭据保存在本地 userData（`msp-session.json`），refresh token 30 天
 
-桌面端服务器模式下，在线搜索 / 播放 / 歌词自动改走 `server:request`；本地模式则走内置 API 或插件。
+## 六、外观与个性化
 
-## 五、常见问题 FAQ
+- 深浅主题跟随选择；自定义壁纸（图片/GIF/视频）+ 高斯模糊 + 黑白遮罩，**界面文字色自动跟随遮罩深浅**
+- 液态玻璃质感开关与强度
+- 面板透明度、关闭行为（询问/托盘/退出）
+- 配置可导出 `.msp` 文件（内嵌壁纸），换机一键恢复
 
-**Q：首次启动没有看到「本地/服务器」选择？**
-A：说明 `server-profile.json` 已有模式记录。删除 `%APPDATA%\msp-music-beta\server-profile.json` 可重新看到向导。
+## 七、常见问题 FAQ
 
-**Q：扫描很慢？**
-A：首次扫描需遍历目录；之后靠 SQLite 缓存，根目录 mtime 未变就不再全盘重扫。
+**Q：切了引擎还是浏览器解码？**
+按顺序检查：①「启用 Bit-perfect 引擎」总开关是否打开（最大概率）；②播放的是不是**本地文件**（服务器/在线歌曲不走引擎）；③是否彻底退出旧实例后重启（单实例锁）。
 
-**Q：播放 B站 MV 报 412 / 无法播放？**
-A：B站风控会限制匿名请求；部分视频需要登录 Cookie 或 VIP，属上游限制，播放器会自动回退或给出提示。
+**Q：重启后设置变了/界面是旧的？**
+客户端有单实例锁，`npm start` 只会唤起挂着的旧窗口——托盘右键退出后再启动。前端改动需要 `npm run build:ui`。
 
-**Q：插件安装后被拒绝？**
-A：未签名插件会弹窗确认；签名插件需公钥匹配。开发调试可用 `node tools/plugin-pack.mjs unsigned <目录>` 生成未签名包。
+**Q：封面/歌词不显示？**
+刮削在**服务器端**执行：管理台 → 曲库 → 重新扫描/手动刮削。刮削完成客户端重新登录或刷新即可拿到封面歌词（本地 .lrc 优先）。
 
-**Q：更新后数据会丢吗？**
-A：不会。曲库、账号、主题、插件都在 `userData` 或独立目录，更新只替换程序文件；失败会整体回滚。
+**Q：服务器歌曲没有验证码直接登录了？**
+账号邮箱未标记已验证或服务器未配置 SMTP 时，客户端自动跳过验证码。完整流程需在管理台配置 SMTP 并验证邮箱。
 
-**Q：还会有局域网互通吗？**
-A：不会。相关 IPC、文件、UI、配置键已全部删除；本地模式零监听端口。
+**Q：播放本地歌开头吞音？**
+已内置启动预热。若仍出现，检查磁盘/NAS 网络读取速度；独占模式下设备缓冲较严格。
+
+**Q：深色模式下部分文字黑色看不清？**
+若开启了自定义壁纸，文字色自动跟随遮罩（黑白遮罩切换处有过渡）；纯主题下请反馈具体界面截图。
 
 ---
 
 # 第二篇：服务器与插件
 
-## 六、独立服务器 msp-server
+## 八、MSP Server 部署与运维
 
-### 6.1 特点
-
-- **零第三方运行时依赖**：Node 22.5+ 内置 `node:sqlite`；
-- **双层身份**：MSP 账号（scrypt + token）与音乐平台账号（Cookie 保险箱）分开；
-- **不暴露公网**：默认只监听回环地址，经 Caddy/nginx 443 反代；
-- **不存密码**：平台账号密码绝不上传，只允许 Cookie 导入；
-- **服务端没有 mpv**：播放是 HTTP Range 直出文件。
-
-### 6.2 初始化
+### 8.1 手动部署（Linux + Node 22+）
 
 ```bash
-cd msp-server
-node bin/setup.js --account owner --password '至少8位密码'
+cd msp-server && npm install
 npm start
+# 数据目录：var/（SQLite 曲库、日志、备份、artists/ 歌手照片）
 ```
 
-生成的主密钥 `data/server.key`（0600）请**离线备份**，不要提交仓库。
+### 8.2 fnOS 应用（推荐）
 
-### 6.3 配置
+`fnos/` 目录为飞牛 fnOS 打包工程：`fnos/README.md` 有完整说明；`build-fpk.cjs` 打包 fpk，`deploy_server.py` / `reinstall_app.py` 部署脚本。fnOS 下服务启停请用 `appcenter-cli stop/start mspmusic` 或应用中心界面。
 
-复制 `server.yaml.example` 为 `server.yaml`，或设置同名环境变量：
+### 8.3 安全
 
-| 键 | 说明 |
+- 所有 API 需 Bearer Token；音频流走限时签名地址（最长 24h，支持 Range）
+- 密码 PBKDF2；refresh token 30 天；登录限速防爆破
+- 对外暴露请走 TLS 反向代理（参考 `docs/cloudflare-tunnel-guide.md`）
+
+## 九、管理台功能
+
+`http://<NAS>:18753/admin`（owner 账号登录）：
+
+| 模块 | 功能 |
 |---|---|
-| `host` / `port` | 默认 `127.0.0.1:18753` |
-| `dataDir` / `mediaDir` | 数据库/密钥与音乐目录，建议分开放置 |
-| `publicUrl` | 外部 HTTPS 地址 |
-| `hsts` / `hstsMaxAge` | HSTS 开关与 max-age |
-| `lockThreshold` / `lockMinutes` | 登录失败锁定阈值（默认 10 次 / 15 分钟） |
+| 概览/系统监控 | 内存磁盘、运行信息、**运行日志**（刷新/自动刷新/下载） |
+| 曲库 | 扫描、手动刮削（封面/歌词/歌手照片）、曲目列表 |
+| 歌词 | 本地 .lrc 目录导入与匹配（双向模糊 + 文件名兜底） |
+| 用户 | 增删、封禁、邮箱绑定 |
+| 设置 | SMTP 邮箱验证码、刮削源与开关、媒体目录 |
+| 备份 | 数据库/配置备份与恢复 |
 
-### 6.4 主要 API
+## 十、插件系统
 
-| 端点 | 用途 |
-|---|---|
-| `GET /api/v1/health` | 健康检查 |
-| `POST /api/v1/auth/login` | 账号登录（失败 10 次锁定） |
-| `POST /api/v1/auth/refresh` | refresh token 轮换 |
-| `GET /api/v1/library/tracks` | 曲库列表 |
-| `GET /api/v1/stream/:id` | Range 流（需 Bearer token） |
-| `GET/POST /api/v1/favorites`、`/api/v1/history` | 收藏与历史 |
-| `GET /api/v1/fingerprint` | TOFU 服务器指纹 |
-| `GET /api/v1/providers/:id/search` | 在线搜歌代理 |
-| `POST /api/v1/providers/:id/resolve` | 播放地址代理 |
-| `GET /api/v1/providers/:id/lyrics` | 歌词代理 |
-| `WS /api/v1/ws` | 事件推送 |
-
-### 6.5 运维
-
-```bash
-node bin/backup.js --dir /var/backups/msp          # DB 与密钥分开备份
-node bin/restore.js --from <备份目录> --yes         # 校验 sha256 后恢复
-node bin/audit.js                                   # 权限与失败登录复核
-```
-
-## 七、插件系统
-
-### 7.1 契约
-
-- 清单：`plugin.json`（id / name / version / apiVersion / runtime / permissions / contributes）；
-- 运行时：`isolated`（`utilityProcess` 隔离进程），也可 `declarative` / `ui`；
-- 通信：唯一入口 `plugin:call`，宿主按权限表放行；
-- 红线：插件拿不到 `ipcRenderer`、`accounts.json`、裸 `spawn`；
-- 首次启用弹权限确认，结果写入 `userData/plugins-state.json`。
-
-### 7.2 内置插件
-
-| 插件 | 能力 | 权限 |
-|---|---|---|
-| `com.msp.bilibili` | 搜索、热门、播放地址 | `sources:provide`、`http:proxy:api.bilibili.com` |
-| `com.msp.lrclib` | 同步歌词 | `lyrics:provide`、`http:proxy:lrclib.net` |
-
-### 7.3 制作插件
-
-最小目录：
-
-```text
-plugins/com.example.foo/
-├── plugin.json
-└── main.js
-```
-
-`plugin.json` 示例：
-
-```json
-{
-  "id": "com.example.foo",
-  "name": "示例插件",
-  "version": "1.0.0",
-  "apiVersion": 1,
-  "runtime": "isolated",
-  "main": "main.js",
-  "permissions": ["lyrics:provide", "http:proxy:example.com"],
-  "contributes": { "lyricProviders": [{ "priority": 300 }] }
-}
-```
-
-插件入口（`utilityProcess` 环境）：
-
-```js
-const port = process.parentPort;
-port.on('message', async (event) => {
-  const msg = event && event.data ? event.data : event;
-  // 只能经宿主 capabilty 访问网络，拿不到 Cookie
-  port.postMessage({ type: 'result', callId: msg.callId, value: {} });
-});
-port.postMessage({ type: 'ready', id: process.env.MSP_PLUGIN_ID });
-```
-
-打包成 `.mspx`（本质是 zip）：
-
-```bash
-npm run plugin:keygen
-npm run plugin:pack -- plugins/com.example.foo
-```
-
-在「设置 → 插件 → 安装 .mspx 插件包」安装。开发时也可直接把目录放进 `plugins/`，下次启动自动加载。
-
-## 八、原位更新机制
-
-新安装包会做以下决策：
-
-1. NSIS `customInit` 读注册表卸载表拿到上次安装目录；
-2. 读 `<installDir>/install-state.json` 比较版本；
-3. 新版 ≤ 旧版拒绝安装；低于 `minVersion` 拒绝；跨通道需确认；
-4. 新文件暂存到 `.msp-update/pending`，写 `phase=staged`；
-5. 应用退出后由独立 `updater.exe` 做改名 + 移动，旧文件进 `.msp-update/backup`；
-6. 校验失败自动回滚，状态写入 `phase=rolled_back`。
-
-**数据保全**：`userData` 里的曲库、账号、主题、服务器会话与插件数据完全不碰。
-
-开发验证：
-
-```bash
-npm run version:set 26.12.01
-npm run test:unit           # 含版本比较与决策单测
-```
+插件运行在 `utilityProcess` 隔离进程，通过宿主受控能力访问音源/歌词 API，无 `ipcRenderer`/Cookie/裸 spawn 权限。内置 `com.msp.bilibili`、`com.msp.lrclib`。开发见 `docs/Plugin-System-and-Renderer-Refactor.md`（仓库外存档）与 `tools/plugin-pack.mjs`。
 
 ---
 
 # 第三篇：开发篇
 
-## 九、架构心智模型
+## 十一、架构心智模型
 
-### 9.1 桌面端双进程
-
-- **主进程 `main.js`**：窗口、托盘、扫描、刮削、IPC、插件宿主、更新状态机；
-- **渲染进程 `src/renderer/main.js`**：UI、事件订阅、视图注册，经 `preload.js` 白名单调用主进程；
-- **构建**：`index.html` 只留骨架，esbuild 把渲染层打成 `dist/renderer.js` + `dist/app.css`；
-- **隔离插件进程**：`utilityProcess`，只能经 `parentPort` 调宿主的受控能力。
-
-### 9.2 渲染层模块
-
-| 模块 | 职责 |
-|---|---|
-| `src/core/store.mjs` | 版本化状态与旧键兼容迁移 |
-| `src/core/bus.mjs` | 六类事件，订阅者异常隔离 |
-| `src/core/player.mjs` | 播放命令门面 |
-| `src/core/view-registry.mjs` | 视图注册与生命周期 |
-| `src/core/host.mjs` | `window.MSPHost`、插槽、命令表 |
-| `src/core/dom-ids.mjs` | DOM id 单一来源与断言 |
-| `src/lib/*.mjs` | 时间、歌词、匹配、版本纯函数 |
-
-### 9.3 服务器进程
-
-`msp-server/` 是**完全独立**的 Node 服务，不进 Electron 包，桌面端更新不会影响它。
-
-## 十、文件职责地图
-
-| 文件 / 目录 | 职责 |
-|---|---|
-| `index.html` | 界面骨架（无内联脚本），启动向导与设置页 |
-| `main.js` | Electron 主进程，所有 IPC 与业务逻辑入口 |
-| `preload.js` | contextBridge 白名单 |
-| `db.js` | 桌面端 SQLite 曲库（sql.js） |
-| `mpv-engine.js` | mpv 进程封装 |
-| `build.mjs` | esbuild 构建 |
-| `src/renderer/` | 渲染层源码 |
-| `src/core/`、`src/lib/` | 状态/事件/视图/纯函数 |
-| `dist/` | 构建产物（含 sourcemap） |
-| `providers/registry.js` | provider 注册表 |
-| `plugin-host.js` | 插件扫描、校验、权限、隔离进程 |
-| `plugin-package.js` | `.mspx` 签名校验与安全安装 |
-| `plugins/` | 内置插件目录 |
-| `tools/plugin-pack.mjs` | 密钥生成与打包工具 |
-| `update-state.js` | 安装态与更新状态机 |
-| `updater/swap.cjs` | 独立替换进程 |
-| `msp-server/` | 独立服务器 |
-| `tests/` | 渲染层 / 插件 / 更新单测 |
-| `docs/` | 本手册与架构设计文档 |
-
-## 十一、想改什么效果 → 动哪里
-
-| 想做什么 | 改哪里 |
-|---|---|
-| 改版本号 | `npm run version:set <版本>`，不要手改 index.html |
-| 改界面文案 / 结构 | `index.html` |
-| 改界面样式 | `src/renderer/styles/app.css`，然后 `npm run build:ui` |
-| 改播放逻辑 | `src/renderer/main.js` + `mpv-engine.js` |
-| 改扫描 / 刮削 | `main.js` 对应 API 区块 + `db.js` |
-| 加 IPC | `main.js` 注册 → `preload.js` 暴露 → 渲染层调用 |
-| 加音源 | `providers/registry.js` 注册适配器 |
-| 加插件能力 | 插件目录 `plugin.json` + `main.js`，权限表在 `plugin-host.js` |
-| 改在线搜歌代理 | `msp-server/src/provider-broker.js` |
-| 改服务器 API | `msp-server/src/gateway.js` |
-| 改更新决策 | `update-state.js` 的 `decide()` + 单测 |
-| 改打包内容 | `package.json` 的 `build.files` |
-
-## 十二、开发环境、构建与测试
-
-```bash
-npm install           # 安装依赖
-npm run dev:ui        #  equivalent: npm run watch:ui，监听并构建渲染层
-npx electron .        # 开发运行
-
-npm run test:unit     # node --test tests/*.test.mjs
-npm run test:smoke    # electron . --nav-test
-cd msp-server && npm test
+```
+index.html（界面骨架）
+   └── dist/renderer.js（src/renderer/main.js esbuild 打包）
+            ├── core/   视图注册 · 事件总线 · store
+            └── 渲染层逻辑（曲库/播放/设置/歌手/圆环菜单…）
+main.js（主进程）
+   ├── 引擎调度：engine-kind.json 持久化 → mpv-engine | native-engine
+   ├── native-engine → spawn msp-audio-engine.exe（stdin/stdout JSON-lines）
+   ├── MSP 会话：msp-session.json + msp-request 代理（自动带 token/刷新）
+   └── IPC 全表见 preload.js
+msp-audio-engine（Rust）
+   └── decode(symphonia) → DSP → WASAPI(独占/共享) → 事件回传 progress/params
+msp-server（Node）
+   └── gateway（路由+鉴权）→ db(SQLite) / library(扫描) / scraper(刮削) / stream(签名流) / mailer(SMTP)
 ```
 
-测试基线：渲染层 19 项、服务器 6 项全绿；`--nav-test` 输出 `ALL OK`。
+## 十二、文件职责地图
 
-## 十三、调试方法
-
-- 渲染进程：窗口按 F12 / Ctrl+Shift+I 打开 DevTools；
-- 主进程：终端输出，设置 → 运行日志（logRing）；
-- 插件进程：启动日志 `[plugin-host]`，崩溃 3 次自动禁用；
-- 服务器：`journalctl -u msp-server -f`，审计表在 `audit`；
-- 语法检查：`node --check <文件>`；
-- 启动自检：`npm run test:smoke`。
-
-## 十四、持久化数据清单
-
-桌面端 `userData`（`%APPDATA%\msp-music-beta`）：
-
-| 文件 | 内容 |
+| 想找什么 | 位置 |
 |---|---|
-| `music-library.db` | SQLite 曲库：tracks / scan_dirs / kv |
-| `accounts.json` | 网易云 / QQ 等平台 Cookie（本地模式） |
-| `server-profile.json` | 模式、地址、账号、TOFU 指纹 |
-| `server-session.json` | 服务器会话（0600） |
-| `plugins-state.json` | 插件启停与已授权权限 |
-| `install-history.json` | 更新历史 |
-| `meta-cache/` | 16 分片元数据缓存 |
-| `backgrounds/` | 自定义背景 |
-| `tray-prefs.json` | 托盘偏好 |
+| 主窗口创建/托盘/关闭行为 | `main.js` |
+| 引擎切换与持久化 | `main.js` → `setEngineKind`（engine-kind.json） |
+| Rust 引擎 IPC 协议 | `native-engine.js` + `msp-audio-engine/src/{protocol,ipc,player}.rs` |
+| 播放决策（引擎 vs 浏览器解码） | `src/renderer/main.js` → `playSong` / `startEnginePlayback` |
+| 服务器曲目接入/封面匹配 | 同上 → `syncServerTracksIntoLibrary` / `preloadServerCovers` |
+| 搜索聚合与筛选 | 同上 → `showSearchResults` / `buildSearchRow` |
+| 圆环菜单 | 同上 → `openOrbitalMenu` / `orbitalActions` |
+| 歌手页 | 同上 → `renderArtists` / `renderArtistDetail` |
+| 主题/壁纸/玻璃 | `src/renderer/styles/app.css`（`body[data-theme]`、`body.bg-active`） |
+| 服务器路由 | `msp-server/src/gateway.js` |
+| 刮削/歌手照片 | `msp-server/src/scraper.js` |
 
-程序目录：
+## 十三、想改什么效果 → 动哪里
 
-| 文件 | 内容 |
+| 目标 | 改法 |
 |---|---|
-| `install-state.json` | 安装实例、版本、阶段 |
-| `.msp-update/pending` | 新版本暂存 |
-| `.msp-update/backup` | 旧版本备份 |
+| 改主页布局 | `index.html` `#home-view` + `src/renderer/main.js` `renderHome` |
+| 加一个搜索来源 | `showSearchResults` 加来源块 + `buildSearchRow` badge/点击 + `index.html` 筛选按钮 |
+| 加引擎能力 | Rust `player.rs` 加命令 → `native-engine.js` 适配 → 渲染层调用 |
+| 改主题色 | 设置 → 个性化（accent 覆盖），或 `app.css` 变量块 |
+| 加服务器 API | `gateway.js` 路由（注意 owner 鉴权与审计）→ 客户端 `mspRequest` 调用 |
+| 出安装包 | `npm run dist`（产物到 `release-new/`，不入库） |
 
-服务器 `data/`：
+### 构建与发布纪律
 
-| 文件 | 内容 |
+1. 改 `src/renderer/**` 后必须 `npm run build:ui`（客户端加载的是 dist）
+2. 改 Rust 后 `cargo build --release` 并复制 exe 到 `bin/engine/`
+3. 服务器更新：替换 NAS 上 `server/src/` + `server/admin/` 后 `appcenter-cli stop/start mspmusic`
+4. 重启客户端前**托盘彻底退出**（单实例锁）
+
+## 十四、故障排查工具箱
+
+| 症状 | 工具/位置 |
 |---|---|
-| `music-library.db` | 用户、会话、凭据、曲库、收藏、历史、审计 |
-| `server.key` | 主密钥（0600，离线备份） |
-
-**迁移规则**：缓存键带 `.v2`、破坏性结构变更升 `CACHE_VERSION`，不要静默改旧结构；旧键保留一个版本。
-
-## 十五、验证清单
-
-**视觉改动**：深浅主题各看一遍；自定义背景开/关；启动向导四个步骤；设置页插件分区。
-
-**播放改动**：本地歌、在线歌各一首；上一首/下一首；随机+循环；倍速；歌词逐行高亮。
-
-**插件改动**：manifest 校验、权限拒绝路径、隔离进程崩溃恢复、`.mspx` 签名验证。
-
-**服务器改动**：health、登录、Range 206、签名短链、错密码 401、日志无 Cookie 明文。
-
-**更新改动**：版本比较覆盖等同/升降级/缺字段；`phase=staged` 中断能回滚；数据目录未被触碰。
-
----
-
-# 附录
-
-## 附录 A：支持的音频格式
-
-| 类型 | 扩展名 |
-|---|---|
-| 有损 | `.mp3` `.aac` `.m4a` `.ogg` `.opus` `.wma` `.mka` |
-| 无损 | `.flac` `.wav` `.aiff` `.alac`(.m4a) |
-| 其他 | `.cue`（整轨分轨） |
-
-以 `main.js` 的 `SUPPORTED_EXTS` 与 mpv/FFmpeg 解码能力为准。
-
-## 附录 B：快捷键
-
-| 按键 | 作用 |
-|---|---|
-| Space | 播放 / 暂停 |
-| ← / → | 上一首 / 下一首（MV 模式为快退/快进） |
-| ↑ / ↓ | 音量 ±5% |
-| F | 全屏播放页 |
-| Ctrl+Shift+I / F12 | DevTools |
-
-引导显示时屏蔽全部全局快捷键；输入框聚焦时不触发。
-
-## 附录 C：术语表
-
-| 术语 | 含义 |
-|---|---|
-| 主进程 / 渲染进程 | Electron 的 Node 进程 / 浏览器窗口进程 |
-| preload | 渲染进程加载前注入的桥脚本，安全白名单 |
-| IPC | 进程间通信 |
-| `utilityProcess` | Electron 隔离子进程，插件运行容器 |
-| provider | 音源适配器，统一 search / resolveStream / lyrics |
-| `.mspx` | 带签名的插件 zip 包 |
-| TOFU | Trust On First Use，首次连接记住服务器指纹 |
-| Range 流 | HTTP 206 分段传输，支持拖动进度 |
-| userData | Electron 应用数据目录 |
-
----
-
-## 免责声明与开源声明
-
-- 本软件仅供学习与个人音乐管理使用；
-- 在线音源版权归原平台及权利人所有，VIP / 无版权内容无法播放，请支持正版；
-- 账号登录在平台官方页面完成，本软件不获取、不上传平台账号密码；
-- 本项目采用 **GPL-3.0** 开源协议，详见根目录 [LICENSE](../LICENSE)；
-- 当前处于 Beta 阶段，欢迎 Issue / Pull Request。
-
-*— 本手册基于 v26.11.28 实际代码编写。*
+| 引擎不接管 | `userData/engine-debug.log`（每次播放尝试/失败原因/引擎日志） |
+| 引擎类型重置 | `userData/engine-kind.json` 是否存在 |
+| 服务器 500 | 管理台 → 运行日志，或 `/var/log/apps/mspmusic.log` |
+| 界面没更新 | `dist/` 时间戳 vs `src/`；托盘彻底退出重开 |
+| 会话丢失 | `userData/msp-session.json`（auto=false 只存内存） |
+| 登录窗口没弹出 | 设置页按钮 → 主进程日志 `[msp-login]` |

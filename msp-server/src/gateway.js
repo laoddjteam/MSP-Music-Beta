@@ -294,10 +294,18 @@ function createGateway(cfg, secret) {
       broadcast('library:scan-progress', { done: true, count });
       let scrape = null;
       if (settings.scrape().autoOnScan) {
-        scrape = await scraper.run({ limit: 50 });
+        scrape = await scraper.run({ limit: 50, dataDir: cfg.dataDir });
         broadcast('library:scrape-progress', scrape);
       }
       return sendJson(res, 200, { ok: true, count, scrape });
+    }
+
+    // 手动触发歌手照片刮削（owner）
+    if (p === '/api/v1/library/artist-photos' && method === 'POST') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const r = await scraper.scrapeArtistPhotos(cfg.dataDir, 100);
+      db.writeAudit({ userId: user.id, action: 'library.artistPhotos', ip: ip(req), ua: req.headers['user-agent'], ok: true });
+      return sendJson(res, 200, r);
     }
 
     // 手动触发刮削（owner）
@@ -316,6 +324,16 @@ function createGateway(cfg, secret) {
       if (!file || !stream.sendFile(req, res, file, { mime: stream.MIME[path.extname(file).toLowerCase()] || 'image/jpeg', cache: true })) {
         return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '没有封面' } });
       }
+      return;
+    }
+    const mArtistPhoto = p === '/api/v1/library/artist-photo';
+    if (mArtistPhoto) {
+      const name = urlObj.searchParams.get('name') || '';
+      if (!name.trim()) return sendJson(res, 400, { error: { code: 'E_PARAM', message: '缺少歌手名' } });
+      const fsx = require('fs');
+      const file = path.join(cfg.dataDir, 'artists', scraper.artistKeyOf(name) + '.jpg');
+      if (!fsx.existsSync(file)) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '没有歌手照片' } });
+      stream.sendFile(req, res, file, { mime: 'image/jpeg', cache: true });
       return;
     }
     const mLrc = /^\/api\/v1\/library\/lrc\/([0-9a-f]{16})$/.exec(p);

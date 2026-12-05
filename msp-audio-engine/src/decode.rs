@@ -54,9 +54,21 @@ pub fn probe(path: &str) -> Result<TrackInfo, String> {
 }
 
 fn codec_name(c: symphonia::core::codecs::CodecType) -> String {
-    // CodecType 实现了 Debug；取主名（flac/mp3/aac/alac/vorbis/pcm_s16le...）
-    let full = format!("{c:?}").to_ascii_lowercase();
-    full.split('(').next().unwrap_or(&full).trim().to_string()
+    use symphonia::core::codecs;
+    // CodecType 是 6-bit 打包编码，Debug 无可读信息——直接匹配已知常量
+    let name = if c == codecs::CODEC_TYPE_FLAC { "flac" }
+        else if c == codecs::CODEC_TYPE_MP3 { "mp3" }
+        else if c == codecs::CODEC_TYPE_VORBIS { "vorbis" }
+        else if c == codecs::CODEC_TYPE_OPUS { "opus" }
+        else if c == codecs::CODEC_TYPE_ALAC { "alac" }
+        else if c == codecs::CODEC_TYPE_AAC { "aac" }
+        else if c == codecs::CODEC_TYPE_PCM_F32LE || c == codecs::CODEC_TYPE_PCM_F32BE
+            || c == codecs::CODEC_TYPE_PCM_F64LE || c == codecs::CODEC_TYPE_PCM_F64BE
+            || c == codecs::CODEC_TYPE_PCM_S16LE || c == codecs::CODEC_TYPE_PCM_S16BE
+            || c == codecs::CODEC_TYPE_PCM_S24LE || c == codecs::CODEC_TYPE_PCM_S24BE
+            || c == codecs::CODEC_TYPE_PCM_S32LE || c == codecs::CODEC_TYPE_PCM_S32BE { "lpcm" }
+        else { "" };
+    name.to_string()
 }
 
 fn open_reader(path: &str) -> Result<Box<dyn FormatReader>, String> {

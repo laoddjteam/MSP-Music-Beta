@@ -123,12 +123,53 @@ async function scrapeOne(track, cfg) {
   return { ok: true, provider: best.provider, score: best.score, cover, lyric, title: update.title, artist: update.artist };
 }
 
+// ── 歌手照片：网易云歌手搜索（type=100，无需登录）→ 下载 img1v1Url ──
+const crypto = require('crypto');
+function artistKeyOf(name) {
+  return crypto.createHash('md5').update(String(name || '').trim().toLowerCase()).digest('hex').slice(0, 16);
+}
+async function scrapeArtistPhoto(name, dataDir) {
+  const key = artistKeyOf(name);
+  const dir = path.join(dataDir, 'artists');
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, key + '.jpg');
+  if (fs.existsSync(dest)) return { ok: true, cached: true };
+  const url = 'https://music.163.com/api/search/get/web?s=' + encodeURIComponent(name) + '&type=100&limit=5';
+  const resp = await fetch(url, { headers: { Referer: 'https://music.163.com', 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) throw new Error('search HTTP ' + resp.status);
+  const d = await resp.json();
+  const arts = (d.result && d.result.artists) || [];
+  const pick = arts.find((a) => String(a.name || '').toLowerCase() === String(name).toLowerCase()) || arts[0];
+  const pic = pick && (pick.img1v1Url || pick.picUrl);
+  if (!pic) throw new Error('no_photo');
+  const r2 = await fetch(String(pic).replace(/^http:/, 'https:'), { headers: { Referer: 'https://music.163.com' }, signal: AbortSignal.timeout(8000) });
+  if (!r2.ok) throw new Error('photo HTTP ' + r2.status);
+  const buf = Buffer.from(await r2.arrayBuffer());
+  if (buf.length >= 5 * 1024 * 1024 || buf.length < 1024) throw new Error('bad_image');
+  fs.writeFileSync(dest, buf);
+  return { ok: true };
+}
+async function scrapeArtistPhotos(dataDir, limit = 80) {
+  const tracks = db.listRawTracks(1000);
+  const names = [...new Set(tracks.map((t) => (t.artist || '').trim()).filter(Boolean))].slice(0, limit);
+  let scraped = 0, cached = 0;
+  const failed = [];
+  for (const n of names) {
+    try {
+      const r = await scrapeArtistPhoto(n, dataDir);
+      if (r.cached) cached++; else scraped++;
+    } catch (e) { failed.push(n + '（' + e.message + '）'); }
+  }
+  return { total: names.length, scraped, cached, failed: failed.slice(0, 10) };
+}
+
 function listUnscraped(limit = 100) {
   return db.listRawTracks(limit).filter((t) => !t.artist || !t.album || t.title === t.name);
 }
 
 async function run(options = {}) {
   const cfg = settings.scrape();
+  const dataDir = String(options.dataDir || '');
   if (!cfg.enabled) return { ok: false, reason: 'disabled' };
   const only = options.trackKey ? [db.getTrack(options.trackKey)].filter(Boolean) : listUnscraped(options.limit || 50);
   const concurrency = cfg.concurrency;
@@ -142,13 +183,19 @@ async function run(options = {}) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, only.length) }, worker));
+  // 曲目刮削完成后：为新歌手抓取头像（网易云歌手搜索，存 dataDir/artists/）
+  let artistPhotos = null;
+  if (dataDir) {
+    try { artistPhotos = await scrapeArtistPhotos(dataDir, 60); } catch { artistPhotos = null; }
+  }
   return {
     ok: true,
     total: only.length,
     success: results.filter((r) => r.ok).length,
     failed: results.filter((r) => !r.ok).length,
+    artistPhotos,
     results: results.slice(0, 50),
   };
 }
 
-module.exports = { parseName, scrapeOne, listUnscraped, run };
+module.exports = { parseName, scrapeOne, listUnscraped, run, artistKeyOf, scrapeArtistPhoto, scrapeArtistPhotos };

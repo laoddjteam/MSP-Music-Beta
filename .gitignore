@@ -42,3 +42,9 @@ fnos/msp-test/
 fnos/msp-test2/
 fnos/TMP/
 .zcode/
+
+# 构建产物与二进制（不入库）
+release/
+*.tgz
+fnos/*.py.bak
+bisect-tmp.js

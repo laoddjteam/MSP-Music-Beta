@@ -202,6 +202,8 @@ fn run_output_inner(
     };
     let sleep_us = (period_us / 4).clamp(2000, 10_000) as u64;
     let mut underrun_logged = 0u32;
+    // 启动预热期：解码线程尚未填满环形缓冲，欠载时等待数据而不是写静音/推进时间线
+    let started_at = std::time::Instant::now();
 
     loop {
         if controls.stop.load(Ordering::Relaxed) {
@@ -229,6 +231,10 @@ fn run_output_inner(
         let got = consumer.pop_slice(&mut buf);
 
         let done = controls.decoder_done.load(Ordering::Relaxed);
+        if got < need_bytes && !done && started_at.elapsed() < std::time::Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_micros(500));
+            continue;
+        }
         if got < need_bytes && done {
             // 解码已结束且 ring 已耗尽 → 自然结束
             if got > 0 {

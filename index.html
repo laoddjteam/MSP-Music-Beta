@@ -141,6 +141,10 @@
             </svg>
             <span class="nav-text">专辑</span>
           </button>
+          <button class="btn-folder nav-btn" id="nav-artists" title="歌手">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span class="nav-text">歌手</span>
+          </button>
           <button class="btn-folder nav-btn" id="nav-favorites" title="我的收藏">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
             <span class="nav-text">我的收藏</span>
@@ -447,6 +451,35 @@
               <span id="album-detail-count">0 首歌曲</span>
             </div>
             <div id="album-detail-list"></div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 歌手视图 -->
+      <main id="artists-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="artists-layout">
+            <div class="artists-side">
+              <div class="playlist-header" style="padding: 0 4px;">
+                <h2>歌手</h2>
+                <span id="artists-count">0 位歌手</span>
+              </div>
+              <div id="artists-list"></div>
+            </div>
+            <div class="artists-main">
+              <div id="artist-detail-empty" style="padding:80px 20px;text-align:center;color:var(--text-3);">选择左侧歌手查看详情</div>
+              <div id="artists-detail" style="display: none;">
+                <div class="artist-hero">
+                  <div class="artist-hero-avatar" id="artist-detail-avatar"></div>
+                  <div class="artist-hero-info">
+                    <h2 id="artist-detail-name">歌手</h2>
+                    <div id="artist-detail-count" style="font-size:13px;color:var(--text-3);margin:6px 0 16px;">0 首歌曲</div>
+                    <button id="artist-play-all" class="fm-btn primary" style="border-radius:999px;">播放全部</button>
+                  </div>
+                </div>
+                <div id="artist-detail-list"></div>
+              </div>
+            </div>
           </div>
         </div>
       </main>
@@ -1369,9 +1402,9 @@
               <div id="msp-acc-logged-box" style="display:none;">
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #8b5cf6); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">M</div>
-                  <div style="flex: 1;">
-                    <div style="font-weight: 600;" id="msp-acc-name">—</div>
-                    <div style="font-size: 12px; color: var(--text-muted);" id="msp-acc-server">—</div>
+                  <div style="flex: 1; min-width: 0;">
+                    <div style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="msp-acc-name">—</div>
+                    <div style="font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="msp-acc-server">—</div>
                   </div>
                   <button class="fm-btn" id="msp-acc-logout-btn">退出登录</button>
                 </div>

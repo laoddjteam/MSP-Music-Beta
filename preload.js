@@ -92,6 +92,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onMspSessionChanged: (cb) => ipcRenderer.on('msp-session-changed', () => cb()),
   /** MSP API 代理：{ path, method?, body? } → { status, data }，自动带 token + 刷新 */
   mspRequest: (req) => ipcRenderer.invoke('msp-request', req),
+  /** 在系统文件管理器中显示文件 */
+  revealInFolder: (p) => ipcRenderer.invoke('reveal-path', p),
   /** 引擎调试日志（fire-and-forget，写入 userData/engine-debug.log） */
   engineDebug: (msg) => ipcRenderer.send('engine:debug', String(msg || '')),
   /** 选择 FIR 卷积脉冲响应文件，返回路径或 null */
