@@ -133,6 +133,8 @@ MSP Music 是一款「本地优先」的桌面 Hi-Fi 音乐播放器，支持两
 
 ## 八、MSP Server 部署与运维
 
+> 📌 v26.12.3 起服务器源码与部署工程已拆分到独立仓库，本仓库只含客户端。以下部署说明针对服务器仓库（历史内容保留备查）。
+
 ### 8.1 手动部署（Linux + Node 22+）
 
 ```bash
@@ -196,15 +198,15 @@ msp-server（Node）
 |---|---|
 | 主窗口创建/托盘/关闭行为 | `main.js` |
 | 引擎切换与持久化 | `main.js` → `setEngineKind`（engine-kind.json） |
-| Rust 引擎 IPC 协议 | `native-engine.js` + `msp-audio-engine/src/{protocol,ipc,player}.rs` |
+| Rust 引擎 IPC 协议 | `native-engine.js`（客户端适配层）；引擎源码见独立仓库 |
 | 播放决策（引擎 vs 浏览器解码） | `src/renderer/main.js` → `playSong` / `startEnginePlayback` |
 | 服务器曲目接入/封面匹配 | 同上 → `syncServerTracksIntoLibrary` / `preloadServerCovers` |
 | 搜索聚合与筛选 | 同上 → `showSearchResults` / `buildSearchRow` |
 | 圆环菜单 | 同上 → `openOrbitalMenu` / `orbitalActions` |
 | 歌手页 | 同上 → `renderArtists` / `renderArtistDetail` |
 | 主题/壁纸/玻璃 | `src/renderer/styles/app.css`（`body[data-theme]`、`body.bg-active`） |
-| 服务器路由 | `msp-server/src/gateway.js` |
-| 刮削/歌手照片 | `msp-server/src/scraper.js` |
+| 服务器路由 | 独立仓库 `msp-server`（本仓库不含） |
+| 刮削/歌手照片 | 独立仓库 `msp-server` → `src/scraper.js` |
 
 ## 十三、想改什么效果 → 动哪里
 

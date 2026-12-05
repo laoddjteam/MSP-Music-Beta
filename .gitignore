@@ -50,3 +50,11 @@ fnos/*.py.bak
 bisect-tmp.js
 ui-shell.css
 index.ui-shell-backup.html
+
+# 拆分到独立仓库的组件（本地保留源码）
+fnos/
+msp-server/
+msp-audio-engine/
+providers/
+engine-test.wav
+install-manifest.json

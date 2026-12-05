@@ -29,8 +29,8 @@
 | 组件 | 说明 |
 |---|---|
 | **桌面客户端** | Electron 应用：曲库管理、播放、DSP、歌词、歌手页、插件 |
-| **自研 Rust 引擎** | `msp-audio-engine`：WASAPI 独占/共享输出、FLAC/MP3/AAC 解码、DSP、ReplayGain |
-| **MSP Server** | 部署在 NAS 上的 Node 服务：曲库扫描刮削、账号、收藏与播放记录同步、流地址签发 |
+| **自研 Rust 引擎** | WASAPI 独占/共享输出、FLAC/MP3/AAC 解码、DSP、ReplayGain（源码独立仓库，客户端内置编译版） |
+| **MSP Server** | NAS 音乐服务：曲库扫描刮削、账号、收藏同步、流地址签发（独立仓库） |
 
 ## ✨ 核心特性
 
@@ -80,10 +80,7 @@ npm run version:set 26.12.3
 
 > ⚠️ 客户端有单实例锁：重新构建后请**托盘彻底退出**旧实例再启动，否则唤起的是旧窗口。
 
-```bash
-# 服务器（fnOS 应用市场一键安装，或任意 Linux + Node 22+）
-cd msp-server && npm install && npm start   # 默认监听 :18753
-```
+> 服务器与 Rust 引擎源码已拆分到独立仓库；客户端内置已编译引擎，`npm run build:engine` 仅在本地存在引擎源码时可用。
 
 ## 📦 源码结构
 
@@ -102,21 +99,21 @@ cd msp-server && npm install && npm start   # 默认监听 :18753
 │   ├── renderer/styles/     # 主题样式源 → dist/app.css
 │   ├── lib/                 # 纯函数（LRC 解析、搜索评分…）
 │   └── core/                # 渲染层基础设施（视图注册、总线、store）
-├── msp-audio-engine/        # 自研 Rust 音频引擎源码
-├── msp-server/              # 服务器源码 + 管理台（admin/）
-├── fnos/                    # 飞牛 fnOS 打包与部署（fpk）
+├── bin/engine/              # Rust 引擎编译产物（预编译 exe）
 ├── plugins/                 # 内置插件（bilibili / lrclib）
 ├── scripts/                 # 构建/校验脚本
 ├── tests/                   # 测试
 └── dist/                    # 构建产物（本地生成，不入库）
 ```
 
-## 🖥️ MSP Server 服务器
+## 🗂️ 相关仓库
 
-- **部署**：见 [fnos/README.md](./fnos/README.md)（fnOS 一键）或手动 `npm start`
-- **管理台**：`http://<NAS>:18753/admin` —— 曲库扫描 / 刮削（封面·歌词·歌手照片）/ 用户 / 运行日志 / 备份
-- **客户端登录**：设置 → 账号 → MSP Music 服务器（账号/邮箱 + 密码/验证码）
-- 所有 API 需 Bearer 鉴权；音频流走限时签名地址，支持 Range 断点续传
+本仓库只包含**桌面客户端**。以下组件拆分为独立仓库（待发布）：
+
+- **MSP Server** — NAS 音乐服务（曲库扫描刮削 / 账号 / 收藏同步 / 管理台），客户端在「设置 → 账号」中连接
+- **msp-audio-engine** — 自研 Rust 音频引擎源码（客户端内置编译产物）
+
+> 历史版本中这些组件曾在 `msp-server/`、`fnos/`、`msp-audio-engine/` 目录，现按组件拆分维护。
 
 ## 🧩 插件系统
 
