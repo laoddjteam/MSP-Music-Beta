@@ -1289,6 +1289,30 @@
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">强调色作用于按钮、开关与选中态；进度条支持纯色、双色渐变或色图预设，作用于全部播放界面。</div>
             </div>
 
+            <div class="settings-card" id="text-color-card">
+              <div class="settings-card-title">文字颜色</div>
+              <div class="color-section">
+                <div class="color-section-title">浅色模式</div>
+                <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap;">
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">主要<input type="color" id="txt-light-p" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">次要<input type="color" id="txt-light-s" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">弱化<input type="color" id="txt-light-t" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                </div>
+              </div>
+              <div class="color-section">
+                <div class="color-section-title">深色模式</div>
+                <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap;">
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">主要<input type="color" id="txt-dark-p" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">次要<input type="color" id="txt-dark-s" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">弱化<input type="color" id="txt-dark-t" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px; margin-top: 4px;">
+                <button class="fm-btn" id="txt-reset-btn" type="button">恢复默认</button>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">统一管理明暗两套文字颜色（主要 / 次要 / 弱化三级），改动立即生效并持久保存，切换主题时自动应用对应的一套。开启自定义壁纸时以遮罩自适应文字色为准。CSS 源码中的唯一入口：<b>app.css「字体颜色统一管理区」</b>。</div>
+            </div>
+
             <div class="settings-card" id="bg-card">
               <div class="settings-card-title">自定义背景</div>
               <div style="display: flex; align-items: center; gap: 14px;">

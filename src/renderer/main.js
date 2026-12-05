@@ -9314,13 +9314,61 @@ import { scoreMvResults } from '../lib/match.mjs';
     const themeLightBtn = $('theme-light');
     const themeDarkBtn = $('theme-dark');
 
+    // ── 文字颜色统一管理：设置 → 个性化 → 文字颜色（明暗各三级，body 内联覆盖）──
+    const TEXT_CFG_KEY = 'msp-text-cfg';
+    const TEXT_DEFAULTS = { light: { p: '#1C1B1A', s: '#6B6A68', t: '#9C9A97' }, dark: { p: '#ECEAE6', s: '#B8B5AE', t: '#8A8881' } };
+    let textCfg = null;
+    try { textCfg = JSON.parse(store.getItem(TEXT_CFG_KEY) || 'null'); } catch { textCfg = null; }
+    function applyTextColors() {
+      const bs = document.body.style;
+      ['--text', '--text-primary', '--text-2', '--text-secondary', '--text-3', '--text-tertiary', '--text-muted'].forEach((v) => bs.removeProperty(v));
+      // 自定义壁纸开启时，文字色由遮罩体系自适应接管，覆盖不生效
+      if (document.body.classList.contains('bg-active')) return;
+      const theme = document.body.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      const cfg = (textCfg && textCfg[theme]) || null;
+      if (cfg) {
+        bs.setProperty('--text', cfg.p); bs.setProperty('--text-primary', cfg.p);
+        bs.setProperty('--text-2', cfg.s); bs.setProperty('--text-secondary', cfg.s);
+        bs.setProperty('--text-3', cfg.t); bs.setProperty('--text-tertiary', cfg.t); bs.setProperty('--text-muted', cfg.t);
+      }
+    }
+    function saveTextCfg(cfg) {
+      textCfg = cfg;
+      try { cfg ? store.setItem(TEXT_CFG_KEY, JSON.stringify(cfg)) : store.removeItem(TEXT_CFG_KEY); } catch { /* ignore */ }
+      applyTextColors();
+    }
     function applyTheme(theme) {
       document.body.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+      applyTextColors();
       try { store.setItem(THEME_KEY, theme); } catch (err) { /* 忽略存储失败 */ }
       bus.emit(EVENTS.THEME_CHANGE, { theme: theme === 'dark' ? 'dark' : 'light' });
       themeLightBtn.classList.toggle('active', theme !== 'dark');
       themeDarkBtn.classList.toggle('active', theme === 'dark');
     }
+    function initTextColorEditor() {
+      const ids = { light: ['txt-light-p', 'txt-light-s', 'txt-light-t'], dark: ['txt-dark-p', 'txt-dark-s', 'txt-dark-t'] };
+      const keys = ['p', 's', 't'];
+      Object.keys(ids).forEach((theme) => {
+        const vals = (textCfg && textCfg[theme]) || TEXT_DEFAULTS[theme];
+        ids[theme].forEach((id, i) => {
+          const well = $(id);
+          if (!well) return;
+          well.value = vals[keys[i]];
+          well.addEventListener('input', () => {
+            const base = JSON.parse(JSON.stringify((textCfg && textCfg[theme]) || TEXT_DEFAULTS[theme]));
+            base[keys[i]] = well.value;
+            saveTextCfg(Object.assign({}, textCfg || {}, { [theme]: base }));
+          });
+        });
+      });
+      const resetBtn = $('txt-reset-btn');
+      if (resetBtn) resetBtn.addEventListener('click', () => {
+        saveTextCfg(null);
+        initTextColorEditor();
+        showToast && showToast('文字颜色已恢复默认');
+      });
+    }
+    initTextColorEditor();
     themeLightBtn.addEventListener('click', () => applyTheme('light'));
     themeDarkBtn.addEventListener('click', () => applyTheme('dark'));
     // 初始化主题（默认浅色）

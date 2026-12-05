@@ -46,16 +46,8 @@
       --surface-4: #E8E7E4;
       --card: #FFFFFF;
       --border: #EAE9E7;
-      --text: #1C1B1A;
-      --text-primary: #1C1B1A;
-      --text-2: #6B6A68;
-      --text-3: #9C9A97;
-      --text-muted: #9C9A97;
-      /* 语义别名：次级/三级文字（历史/统计/回声模块大量使用） */
-      --text-secondary: #6B6A68;
-      --text-tertiary: #9C9A97;
+      /* 文字令牌已集中到下方「字体颜色统一管理区」，不要在此处定义 */
       /* 语义别名：部分历史样式仍在引用旧变量名，统一指向当前主题变量（深色下自动跟随） */
-      --text-primary: var(--text);
       --border-color: var(--border);
       --bg-elevated: var(--surface);
       --bg-hover: var(--surface-2);
@@ -105,14 +97,7 @@
       --surface-4: #413F3A;
       --card: #22211E;
       --border: #302E2A;
-      --text: #ECEAE6;
-      --text-primary: #ECEAE6;
-      --text-2: #B8B5AE;
-      --text-3: #8A8881;
-      --text-muted: #8A8881;
-      /* 语义别名：暗色下保证次级文字可读 */
-      --text-secondary: #B8B5AE;
-      --text-tertiary: #8A8881;
+      /* 文字令牌已集中到下方「字体颜色统一管理区」，不要在此处定义 */
       --accent: #CB8440;
       --accent-rgb: 203, 132, 64;
       --accent-strong: #D8934F;
@@ -127,6 +112,40 @@
       --fs-lyric: rgba(255, 255, 255, 0.6);
       --fs-lyric-past: rgba(255, 255, 255, 0.35);
       --fs-lyric-active: #ffffff;
+    }
+
+    /* ══════════════════════════════════════════════════════════════
+       🎨 字体颜色统一管理区（明/暗模式唯一入口）
+       ─────────────────────────────────────────────────────────────
+       --text / --text-primary          主要文字（标题、正文）
+       --text-2 / --text-secondary      次要文字（副标题、说明）
+       --text-3 / --text-tertiary / --text-muted   弱化文字（时间、计数）
+       ─────────────────────────────────────────────────────────────
+       规则：
+       1. 组件样式一律引用上述变量，禁止写死颜色值；
+       2. 运行时覆盖入口：设置 → 个性化 → 文字颜色（写入 body 内联变量，
+          优先级高于本区，随主题切换自动重应用）；
+       3. 自定义壁纸模式（body.bg-active）的文字色由遮罩体系接管，
+          见下方 bg-active 相关块；面板令牌 --wp-panel-* 亦独立于本区；
+       4. 新增文字层级请同时在本区明暗两块中定义并在此处登记。
+       ══════════════════════════════════════════════════════════════ */
+    :root {
+      --text: #1C1B1A;
+      --text-primary: #1C1B1A;
+      --text-2: #6B6A68;
+      --text-secondary: #6B6A68;
+      --text-3: #9C9A97;
+      --text-tertiary: #9C9A97;
+      --text-muted: #9C9A97;
+    }
+    body[data-theme="dark"] {
+      --text: #ECEAE6;
+      --text-primary: #ECEAE6;
+      --text-2: #B8B5AE;
+      --text-secondary: #B8B5AE;
+      --text-3: #8A8881;
+      --text-tertiary: #8A8881;
+      --text-muted: #8A8881;
     }
 
     /* ── 布局 ── */
