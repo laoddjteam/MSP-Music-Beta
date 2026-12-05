@@ -1,6 +1,6 @@
 {
   "name": "msp-music-beta",
-  "version": "26.12.3",
+  "version": "26.12.5",
   "description": "Local Electron Music Player with ID3/LRC/MusicBrainz integration",
   "author": "sunji621 <sunjin1597532012@163.com>",
   "license": "GPL-3.0",
