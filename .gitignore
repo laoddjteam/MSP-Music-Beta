@@ -48,3 +48,5 @@ release/
 *.tgz
 fnos/*.py.bak
 bisect-tmp.js
+ui-shell.css
+index.ui-shell-backup.html
