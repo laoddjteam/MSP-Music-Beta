@@ -1,44 +1,54 @@
-# MSP Rust 音频引擎验证脚本
-# 用法：在项目根目录的 PowerShell 里运行  .\scripts\verify-engine.ps1
-# 注意：必须在你自己的终端运行（WorkBuddy 工具会话的沙箱会拦截 exe 执行）
+# MSP Rust audio engine - one-click verification
+# Usage (PowerShell):  powershell -ExecutionPolicy Bypass -File .\scripts\verify-engine.ps1
+# ASCII-only output to avoid PowerShell 5.1 encoding issues.
 
 $ErrorActionPreference = 'Continue'
-Set-Location (Join-Path $PSScriptRoot '..')
 
-Write-Host "=== 1/5 检查 Rust 工具链 ===" -ForegroundColor Cyan
-rustc --version
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "rustc 不可用，请先运行: rustup toolchain install stable-x86_64-pc-windows-msvc" -ForegroundColor Red
+# rustup may not have added cargo\bin to PATH in this session - add it explicitly
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+if (Test-Path $cargoBin) {
+  $env:PATH = "$cargoBin;$env:PATH"
+} else {
+  Write-Host "ERROR: cargo bin not found at $cargoBin" -ForegroundColor Red
   exit 1
 }
 
-Write-Host "=== 2/5 cargo check（类型检查）===" -ForegroundColor Cyan
+Set-Location (Join-Path $PSScriptRoot '..')
+
+Write-Host "=== 1/5 Rust toolchain ===" -ForegroundColor Cyan
+rustc --version
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "rustc unavailable. Run: rustup toolchain install stable-x86_64-pc-windows-msvc" -ForegroundColor Red
+  exit 1
+}
+
+Write-Host "=== 2/5 cargo check ===" -ForegroundColor Cyan
 Push-Location msp-audio-engine
 cargo check --message-format short
 if ($LASTEXITCODE -ne 0) {
-  Write-Host "cargo check 失败，请把上面的错误发给 AI 修复" -ForegroundColor Red
+  Write-Host "cargo check FAILED. Send errors above to AI." -ForegroundColor Red
   Pop-Location; exit 1
 }
-Write-Host "cargo check 通过" -ForegroundColor Green
+Write-Host "cargo check OK" -ForegroundColor Green
 
 Write-Host "=== 3/5 cargo test ===" -ForegroundColor Cyan
 cargo test --message-format short
 Write-Host "=== 4/5 cargo build --release ===" -ForegroundColor Cyan
 cargo build --release --message-format short
 if ($LASTEXITCODE -ne 0) {
-  Write-Host "cargo build 失败" -ForegroundColor Red
+  Write-Host "cargo build FAILED" -ForegroundColor Red
   Pop-Location; exit 1
 }
 Pop-Location
 
-Write-Host "=== 5/5 引擎自检 ===" -ForegroundColor Cyan
+Write-Host "=== 5/5 engine self-test ===" -ForegroundColor Cyan
 $exe = 'msp-audio-engine\target\release\msp-audio-engine.exe'
 if (Test-Path $exe) {
-  Write-Host "--- 设备列表 ---"
+  Write-Host "--- list devices ---"
   & $exe --list-devices
-  Write-Host "--- 自检（会播放 3 秒 1kHz 正弦，请调低音量）---"
+  Write-Host "--- self-test (3s 1kHz tone, lower volume first) ---"
   & $exe --self-test
 } else {
-  Write-Host "找不到 $exe" -ForegroundColor Red
+  Write-Host "ERROR: $exe not found" -ForegroundColor Red
 }
-Write-Host "=== 全部完成 ===" -ForegroundColor Green
+Write-Host "=== DONE ===" -ForegroundColor Green

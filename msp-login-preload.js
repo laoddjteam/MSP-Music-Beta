@@ -15,4 +15,6 @@ contextBridge.exposeInMainWorld('mspLogin', {
     ipcRenderer.invoke('msp-login:verify', { server, email, code, autoLogin }),
   // 登录完成：关闭登录窗口、打开主窗口
   finish: () => ipcRenderer.invoke('msp-login:finish'),
+  // 跳过登录（本地模式）：不连接服务器直接进主窗口
+  skip: () => ipcRenderer.invoke('msp-login:skip'),
 });

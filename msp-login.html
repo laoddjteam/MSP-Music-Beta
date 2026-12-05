@@ -163,7 +163,7 @@
           </div>
         </div>
       </form>
-      <p class="foot">验证码将发送到你账号绑定的邮箱</p>
+      <p class="foot">验证码将发送到你账号绑定的邮箱　·　<button class="linkbtn sub" id="skipLogin" type="button">跳过登录，本地使用 →</button></p>
     </section>
 
     <section class="step" id="step-otp">
@@ -249,6 +249,8 @@ function resetCaptchaState(){slider.className='slider';sliderFill.style.width='0
   if(window.__mspCaptchaReset)window.__mspCaptchaReset();else sliderThumb.style.transform='translateX(0px)';
   sliderText.textContent='向右拖动滑块完成验证';}
 $('captchaClose').addEventListener('click',function(){captcha.classList.remove('show');resetCaptchaState();});
+/* 跳过登录（本地模式）：不连服务器直接进主窗口 */
+$('skipLogin').addEventListener('click',function(){if(M.skip)M.skip();});
 
 /* ── 滑块人机验证（行为校验：时长/轨迹/速度均匀性） ── */
 (function(){

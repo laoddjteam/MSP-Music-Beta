@@ -400,6 +400,7 @@
               <button class="pf-btn" data-source="netease" type="button">网易云</button>
               <button class="pf-btn" data-source="qq" type="button">QQ</button>
               <button class="pf-btn" data-source="kugou" type="button">酷狗</button>
+              <button class="pf-btn" data-source="server" type="button">服务器</button>
               <button class="pf-btn" data-source="youtube" type="button">YouTube</button>
               <button class="pf-btn" data-source="spotify" type="button">Spotify</button>
             </div>
@@ -624,7 +625,7 @@
               <div class="setting-row">
                 <span>音频引擎<span style="color: var(--text-muted); font-size: 12px; display: block;">mpv（默认，成熟稳定）｜ 自研 Rust（实验性，需先构建）</span></span>
                 <div class="sr-right">
-                  <select id="bp-engine-kind" style="background: var(--bg-secondary, #f5f5f7); color: var(--text, #111); border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer;">
+                  <select id="bp-engine-kind" class="bp-select">
                     <option value="mpv">mpv</option>
                     <option value="native">自研 Rust</option>
                   </select>
@@ -1355,8 +1356,29 @@
           </div>
 
 
-          <!-- 子页：账号（网易云音乐 + B站登录） -->
+          <!-- 子页：账号（MSP 服务器 + 网易云 + B站登录） -->
           <div class="sub-page" id="sub-accounts" style="display: none;">
+            <!-- MSP Music 服务器 -->
+            <div class="settings-card">
+              <div class="settings-card-title">MSP Music 服务器</div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">登录自建服务器后可访问 NAS 曲库、收藏与播放记录云同步。跳过登录也可纯本地使用，随时在这里登录。</div>
+              <div id="msp-acc-login-box" style="display:none;">
+                <button class="fm-btn primary" id="msp-acc-login-btn">登录 MSP 服务器</button>
+                <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">将在弹出窗口中完成登录（账号/邮箱 + 密码/验证码）</div>
+              </div>
+              <div id="msp-acc-logged-box" style="display:none;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #8b5cf6); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">M</div>
+                  <div style="flex: 1;">
+                    <div style="font-weight: 600;" id="msp-acc-name">—</div>
+                    <div style="font-size: 12px; color: var(--text-muted);" id="msp-acc-server">—</div>
+                  </div>
+                  <button class="fm-btn" id="msp-acc-logout-btn">退出登录</button>
+                </div>
+              </div>
+              <div id="msp-acc-msg" style="font-size: 12px; margin-top: 8px; min-height: 16px;"></div>
+            </div>
+
             <!-- 网易云音乐 -->
             <div class="settings-card">
               <div class="settings-card-title">网易云音乐</div>

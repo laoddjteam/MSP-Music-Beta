@@ -31,3 +31,14 @@ msp-server/.admin-test/
 /bin/engine/*.exe
 !bin/engine/
 !bin/engine/.gitkeep
+
+# 前端构建产物（本地 npm run build:ui 生成）
+dist/
+
+# 历史打包实验副本与工作台内部数据（不入库）
+fnos/msp-b1/
+fnos/msp-music2/
+fnos/msp-test/
+fnos/msp-test2/
+fnos/TMP/
+.zcode/

@@ -194,7 +194,8 @@ import { scoreMvResults } from '../lib/match.mjs';
       hwVolOn: false,
     };
     let bpCfg = loadBpCfg();
-    let engineActive = false;    // 当前曲目正由 mpv 引擎（独占）播放
+    let engineActive = false;    // 当前曲目正由引擎（独占）播放
+    let engineActiveKind = 'mpv'; // 当前生效引擎类型：'native' | 'mpv'
     let engineTime = 0;          // 引擎播放进度（秒）
     let engineDuration = 0;      // 引擎曲目时长（秒）
     let enginePaused = false;
@@ -804,6 +805,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     async function startEnginePlayback(item, opts = {}) {
       try {
         const st = await electronAPI.engineStatus();
+        if (electronAPI.engineDebug) electronAPI.engineDebug(`startEngine: file=${item.path} enabled=${bpCfg.enabled} available=${st && st.available} kind=${st && st.kind}`);
         if (!st || !st.available) return false;
         audio.pause();
         enginePreloaded = null;
@@ -817,9 +819,11 @@ import { scoreMvResults } from '../lib/match.mjs';
         });
         if (!res || !res.ok) {
           console.warn('[engine] 播放失败:', res && res.error);
+          if (electronAPI.engineDebug) electronAPI.engineDebug('startEngine FAILED: ' + (res && res.error));
           return false;
         }
         engineActive = true;
+        engineActiveKind = st.kind || 'native';
         engineTime = item.cue ? cueStartOf(item) : 0;
         engineDuration = 0;
         enginePaused = false;
@@ -2003,6 +2007,49 @@ import { scoreMvResults } from '../lib/match.mjs';
       requestAnimationFrame(() => positionEchoTabIndicator(false));
     }
 
+    var serverTracks = [];   // 服务器曲库缓存（登录后由 refreshMspAccountData 填充）
+    var mspServerBase = '';  // 归一化服务器 origin（http://host:port）
+    var serverCoverCache = {};  // trackKey → blob objectURL（null = 加载中/无封面）
+    /** 服务器封面：接口带鉴权，用 blob objectURL 缓存展示 */
+    async function getServerCoverUrl(trackKey) {
+      if (Object.prototype.hasOwnProperty.call(serverCoverCache, trackKey)) return serverCoverCache[trackKey];
+      serverCoverCache[trackKey] = null;
+      try {
+        const r = await electronAPI.mspRequest({ path: '/api/v1/library/cover/' + trackKey, responseType: 'arraybuffer' });
+        if (r.status === 200 && r.data && r.data.byteLength > 0) {
+          const url = URL.createObjectURL(new Blob([r.data], { type: 'image/jpeg' }));
+          serverCoverCache[trackKey] = url;
+          return url;
+        }
+      } catch { /* ignore */ }
+      return null;
+    }
+    /** 把服务器曲目并入统一曲库 playlistData（path = 'server:<trackKey>' 唯一键） */
+    function syncServerTracksIntoLibrary() {
+      const keys = new Set(serverTracks.map((t) => 'server:' + t.id));
+      for (let i = playlistData.length - 1; i >= 0; i--) {
+        const it = playlistData[i];
+        if (it.server && !keys.has(it.path)) playlistData.splice(i, 1);
+      }
+      const existing = new Set(playlistData.map((i) => i.path));
+      serverTracks.forEach((t) => {
+        const p = 'server:' + t.id;
+        if (existing.has(p)) return;
+        playlistData.push({
+          path: p, name: t.title || '未知曲目', ext: t.ext || '.flac',
+          server: true, serverId: t.id, _loading: false,
+          meta: { title: t.title || '未知曲目', artist: t.artist || '', album: t.album || '', duration: t.duration || 0, coverUrl: '' },
+        });
+      });
+    }
+    /** 预取服务器封面并写入 meta.coverUrl（blob objectURL） */
+    async function preloadServerCovers() {
+      await Promise.all(serverTracks.map(async (t) => {
+        const u = await getServerCoverUrl(t.id);
+        const it = playlistData.find((x) => x.server && x.serverId === t.id);
+        if (it && u) it.meta.coverUrl = u;
+      }));
+    }
     function renderHome() {
       const homeContent = $('home-content');
       if (playlistData.length === 0) {
@@ -2679,6 +2726,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       const query = (q || '').trim().toLowerCase();
       if (!query) return [];
       return playlistData.filter((item) => {
+        if (item.server) return false; // 服务器曲目由独立的 server 来源展示
         const title = ((item.meta && item.meta.title) || item.name).toLowerCase();
         const artist = ((item.meta && item.meta.artist) || '').toLowerCase();
         const album = ((item.meta && item.meta.album) || '').toLowerCase();
@@ -2812,7 +2860,7 @@ import { scoreMvResults } from '../lib/match.mjs';
         const badge = document.createElement('span');
         badge.className = 'src-badge src-' + opts.source;
         badge.textContent = { local: '本地', netease: '网易云', qq: 'QQ', kugou: '酷狗',
-          youtube: 'YouTube', spotify: 'Spotify' }[opts.source];
+          youtube: 'YouTube', spotify: 'Spotify', server: '服务器' }[opts.source];
         const info = row.querySelector('.pl-info');
         if (info) {
           const title = info.querySelector('.pl-title');
@@ -2826,6 +2874,18 @@ import { scoreMvResults } from '../lib/match.mjs';
             else if (opts.source === 'kugou') playKugouSong(opts.song);
             else playOfficialSong(opts.source, opts.song);
           });
+          // 服务器歌曲封面：blob 方式异步注入
+          if (opts.source === 'server' && opts.song && opts.song.id) {
+            getServerCoverUrl(opts.song.id).then((url) => {
+              const c = row.querySelector('.pl-cover');
+              if (url && c && !c.querySelector('img:not(.default-cover)')) {
+                c.innerHTML = '';
+                const img = document.createElement('img');
+                img.src = url;
+                c.appendChild(img);
+              }
+            });
+          }
           const s = opts.song;
           const isNeteaseVip = opts.source === 'netease' && (s.fee === 1 || s.fee === 8);
           const isQqVip = opts.source === 'qq' && s.vip;
@@ -2866,11 +2926,11 @@ import { scoreMvResults } from '../lib/match.mjs';
 
         searchResultsList.innerHTML = '';
         // 按来源分组显示
-        const groups = { local: [], netease: [], qq: [], kugou: [], youtube: [], spotify: [] };
+        const groups = { local: [], netease: [], qq: [], kugou: [], youtube: [], spotify: [], server: [] };
         pageItems.forEach((r) => groups[r.source].push(r));
         const sourceLabels = { local: '本地歌曲', netease: '网易云音乐', qq: 'QQ音乐', kugou: '酷狗音乐',
-          youtube: 'YouTube 音乐视频', spotify: 'Spotify' };
-        for (const src of ['local', 'netease', 'qq', 'kugou', 'youtube', 'spotify']) {
+          youtube: 'YouTube 音乐视频', spotify: 'Spotify', server: '服务器曲库' };
+        for (const src of ['local', 'server', 'netease', 'qq', 'kugou', 'youtube', 'spotify']) {
           if (groups[src].length === 0) continue;
           const header = document.createElement('div');
           header.className = 'search-section-label';
@@ -2899,15 +2959,15 @@ import { scoreMvResults } from '../lib/match.mjs';
           pagination.style.display = 'none';
         }
         // 计数
-        const counts = { local: 0, netease: 0, qq: 0, kugou: 0, youtube: 0, spotify: 0 };
+        const counts = { local: 0, server: 0, netease: 0, qq: 0, kugou: 0, youtube: 0, spotify: 0 };
         allSearchResults.forEach((r) => counts[r.source]++);
         searchCount.textContent = Object.entries(counts).map(([src, count]) =>
-          `${{ local: '本地', netease: '网易云', qq: 'QQ', kugou: '酷狗', youtube: 'YouTube', spotify: 'Spotify' }[src]} ${count}`).join(' · ');
+          `${{ local: '本地', server: '服务器', netease: '网易云', qq: 'QQ', kugou: '酷狗', youtube: 'YouTube', spotify: 'Spotify' }[src]} ${count}`).join(' · ');
       }
 
-      // ① 本地结果
+      // ① 本地结果（服务器曲目以 server 来源展示，走 playSong 分支）
       localMatches.forEach((item) => {
-        allSearchResults.push({ source: 'local', item, realIdx: playlistData.indexOf(item), song: null });
+        allSearchResults.push({ source: item.server ? 'server' : 'local', item, realIdx: playlistData.indexOf(item), song: item.server ? { id: item.serverId, name: item.name, artist: (item.meta && item.meta.artist) || '', album: (item.meta && item.meta.album) || '', duration: (item.meta && item.meta.duration) || 0 } : null });
       });
       // 暴露渲染函数供平台切换/分页按钮调用
       window._renderSearchPage = renderSearchResults;
@@ -3235,6 +3295,15 @@ import { scoreMvResults } from '../lib/match.mjs';
       currentIndex = index;
       resetAb();
       const item = playlistData[index];
+      // 服务器曲目：走签名流地址（audio 元素直通）
+      if (item.server) {
+        await playServerSong({ id: item.serverId,
+          name: (item.meta && item.meta.title) || item.name,
+          artist: (item.meta && item.meta.artist) || '',
+          album: (item.meta && item.meta.album) || '',
+          duration: (item.meta && item.meta.duration) || 0 });
+        return;
+      }
       const meta = item.meta;
       // 断点（CUE 轨时长可直接算出；普通轨先查记录中保存的时长）
       const cueDur = item.cue ? ((cueEndOf(item) ?? 0) - cueStartOf(item)) || 0 : 0;
@@ -6810,7 +6879,7 @@ import { scoreMvResults } from '../lib/match.mjs';
         // 剪除已被删除/移走/所在文件夹被移除的文件（曲库与磁盘保持一致）
         const validKeys = new Set(allFiles.map(f => songKey(f)));
         const oldList = playlistData;
-        const kept = oldList.filter(i => validKeys.has(songKey(i)));
+        const kept = oldList.filter(i => i.server || validKeys.has(songKey(i)));
         const removed = oldList.length - kept.length;
         if (removed > 0) {
           // 旧索引 → 新索引映射，修正最近播放记录与当前播放
@@ -7344,7 +7413,16 @@ import { scoreMvResults } from '../lib/match.mjs';
         if (sel) sel.value = kind;
         if (st && st.available) {
           const label = kind === 'native' ? '自研 Rust 引擎' : 'mpv / FFmpeg 解码核心';
-          el.textContent = st.ready ? `● ${label} 就绪` : `● ${label} 可用，等待播放`;
+          if (st.ready) {
+            el.textContent = `● ${label} 就绪`;
+          } else if (!bpCfg.enabled) {
+            el.textContent = `● ${label} 可用，但「启用 Bit-perfect 引擎」总开关未开启，播放将不会使用引擎`;
+            el.style.color = '#f59e0b';
+            el.title = '到本页顶部打开「启用 Bit-perfect 引擎」开关';
+            return;
+          } else {
+            el.textContent = `● ${label} 可用，等待播放`;
+          }
           el.style.color = '#16a34a';
           if (st.error) el.title = st.error;
         } else {
@@ -7446,7 +7524,8 @@ import { scoreMvResults } from '../lib/match.mjs';
       let statusHtml, cardsHtml = '', chainHtml = '', layers = 0;
 
       if (engineActive && engineOutInfo) {
-        statusHtml = '<span class="sp-status on">独占输出</span>';
+        const engineName = engineActiveKind === 'native' ? '自研 Rust' : 'mpv';
+        statusHtml = '<span class="sp-status on">' + (bpCfg.exclusive ? '独占输出' : '直通输出') + ' · ' + engineName + '</span>';
         const inP = engineInInfo || {};
         const out = engineOutInfo;
         const proc = [];
@@ -7463,7 +7542,7 @@ import { scoreMvResults } from '../lib/match.mjs';
         const dspOn = bpCfg.eqOn || bpCfg.irPath || bpCfg.pan !== 0 || bpCfg.width !== 100;
         cardsHtml =
           spCard('来源', `${spCodecText()} ${spSrText(inP.samplerate)} ${inP['channel-count'] || '?'}ch`, spSourceSub()) +
-          spCard('处理', proc.length ? proc.join(' · ') : '直通（零处理）', dspOn ? 'DSP 已启用' : 'Bit-perfect') +
+          spCard('处理', proc.length ? proc.join(' · ') : '直通（零处理）', (dspOn ? 'DSP 已启用' : 'Bit-perfect') + ' · ' + (engineActiveKind === 'native' ? '自研 Rust 引擎' : 'mpv 引擎')) +
           spCard('输出', bpCfg.exclusive ? 'WASAPI 独占' : '共享输出', `${spSrText(out.samplerate)} · ${spFmtText(out.format)} · ${out['channel-count'] || '?'}ch`) +
           spCard('时钟', `${spSrText(inP.samplerate || out.samplerate)} → ${spSrText(out.samplerate)}`,
             (inP.samplerate && inP.samplerate !== out.samplerate) ? '采样率转换已启用' : '原生采样率 · 无转换');
@@ -10006,6 +10085,142 @@ import { scoreMvResults } from '../lib/match.mjs';
       $('spotify-config-status').textContent = '已退出';
     });
     refreshOfficialConfig();
+
+    // ── MSP 服务器账号（设置页）──
+    async function renderMspAccount() {
+      const loginBox = $('msp-acc-login-box'), loggedBox = $('msp-acc-logged-box');
+      try {
+        const s = await electronAPI.mspSessionInfo();
+        if (s && s.hasSession) {
+          loginBox.style.display = 'none';
+          loggedBox.style.display = '';
+          $('msp-acc-name').textContent = s.account || '已登录';
+          $('msp-acc-server').textContent = '服务器：' + (s.server || '—') + (serverTracks.length ? ' · 曲库 ' + serverTracks.length + ' 首' : '');
+        } else {
+          loginBox.style.display = '';
+          loggedBox.style.display = 'none';
+        }
+      } catch { /* 忽略，保持现状 */ }
+    }
+    $('msp-acc-login-btn').addEventListener('click', async () => {
+      try {
+        await electronAPI.mspOpenLogin();
+        const msg = $('msp-acc-msg');
+        if (msg) msg.textContent = '请在弹出的窗口中完成登录…';
+      } catch (e) {
+        const msg = $('msp-acc-msg');
+        if (msg) msg.textContent = '打开登录窗口失败：' + e.message;
+      }
+    });
+    $('msp-acc-logout-btn').addEventListener('click', async () => {
+      try {
+        await electronAPI.mspLogout();
+        showToast && showToast('已退出 MSP 服务器登录');
+      } catch { showToast && showToast('退出失败'); }
+      renderMspAccount();
+    });
+    if (electronAPI.onMspSessionChanged) electronAPI.onMspSessionChanged(async () => { await refreshMspAccountData(); renderMspAccount(); renderHome(); });
+    refreshMspAccountData().then(() => { renderMspAccount(); renderHome(); });
+    renderMspAccount();
+
+    // ── 服务器曲库（MSP /api/v1/library/tracks）──
+    async function refreshMspAccountData() {
+      try {
+        const s = await electronAPI.mspSessionInfo();
+        serverTracks = [];
+        mspServerBase = '';
+        if (s && s.hasSession) {
+          mspServerBase = 'http://' + String(s.server || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+          const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks' });
+          if (r.status === 200 && Array.isArray(r.data && r.data.tracks)) serverTracks = r.data.tracks;
+        }
+      } catch { serverTracks = []; }
+      // 并入统一曲库 + 预取封面，然后刷新各视图
+      syncServerTracksIntoLibrary();
+      await preloadServerCovers();
+      renderHome();
+      renderPlaylist(currentFilter);
+      try { renderAlbumGrid(); } catch { /* 专辑视图未激活时忽略 */ }
+    }
+    function serverSongOf(t) {
+      return { id: t.track_key || t.id, name: t.title || t.name || '未知曲目',
+        artist: t.artist || '', album: t.album || '', duration: t.duration || 0 };
+    }
+    /** 播放服务器曲目：实时换取签名流地址（60s 有效），走 audio 元素直通 */
+    async function playServerSong(song, opts = {}) {
+      const token = ++onlinePlaySeq;
+      await stopOfficialPlayback();
+      await stopEngine();
+      if (token !== onlinePlaySeq) return;
+      abortCurrentAudioStream();
+      isPlaying = false;
+      updatePlayBtn();
+      currentIndex = -1;
+      resetAb();
+      if (!opts.fromQueue) {
+        const q = opts.queue || [song];
+        onlineQueue = { platform: 'server', songs: q, index: opts.queueIndex || 0, history: [opts.queueIndex || 0] };
+      }
+      currentOnlineMeta = { name: song.name, source: 'server', song };
+      showPlayerView();
+      playerBar.classList.add('visible');
+      playerPlaceholder.style.display = 'none';
+      playerContent.classList.add('show');
+      setCover(null);
+      songTitle.textContent = barSongTitle.textContent = fsSongTitle.textContent = song.name;
+      songArtist.textContent = barSongArtist.textContent = fsSongArtist.textContent = song.artist || '—';
+      songAlbum.textContent = song.album || '—';
+      updateMediaSessionMeta({ title: song.name, artist: song.artist, album: song.album, cover: null });
+      lyricsData = [];
+      renderFullscreenLyricsEmpty();
+      renderPlaylist(currentFilter);
+      updateCurrentFavUI();
+      try {
+        // 签名地址是相对路径（/api/v1/stream/...），必须拼接服务器 origin
+        const r = await electronAPI.mspRequest({ path: '/api/v1/stream/' + song.id + '/url', method: 'POST', body: { ttl: 21600 } });
+        if (token !== onlinePlaySeq) return;
+        if (r.status !== 200 || !r.data || !r.data.url) {
+          const em = (r.data && r.data.error && r.data.error.message) || '获取播放地址失败';
+          showToast && showToast('服务器播放失败：' + em);
+          return;
+        }
+        audio.removeAttribute('crossorigin'); // 同源签名地址，无需 CORS
+        audio.src = mspServerBase + r.data.url;
+        audio.load();
+        audio.play().then(() => {
+          if (token !== onlinePlaySeq) return;
+          isPlaying = true;
+          updatePlayBtn();
+        }).catch(() => {
+          if (token !== onlinePlaySeq) return;
+          isPlaying = false;
+          updatePlayBtn();
+        });
+      } catch (e) {
+        if (token === onlinePlaySeq) showToast && showToast('服务器播放失败：' + e.message);
+        return;
+      }
+      // 封面：接口带鉴权，用 blob 方式拉取（带缓存）
+      (async () => {
+        const url = await getServerCoverUrl(song.id);
+        if (token !== onlinePlaySeq) return;
+        if (url) setCover(url);
+      })();
+      // 歌词：服务器本地 .lrc
+      (async () => {
+        try {
+          const lr = await electronAPI.mspRequest({ path: '/api/v1/library/lrc/' + song.id });
+          if (token !== onlinePlaySeq) return;
+          if (lr.status === 200 && lr.data && typeof lr.data === 'string' && lr.data.trim()) {
+            const lines = parseLRC(lr.data);
+            if (lines.length) {
+              lyricsData = lines;
+              renderFullscreenLyrics();
+            }
+          }
+        } catch { /* 无歌词忽略 */ }
+      })();
+    }
 
     // 网易云登录：模式切换
     let neteaseCaptchaTimer = null;

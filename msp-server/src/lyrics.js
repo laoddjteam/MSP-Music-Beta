@@ -51,20 +51,36 @@ function scan(dir) {
 
 // 为曲目匹配本地歌词并写入 sidecar
 function apply(track) {
-  const r = db.findLyricByTitle(track.title || track.name, track.artist || '') ||
-            db.findLyricByTrack(track.track_key);
-  if (!r || !fs.existsSync(r.lrc_path)) return false;
   const base = String(track.path || '').replace(/\.[^.]+$/, '');
-  if (fs.existsSync(base + '.lrc')) return true; // 已有歌词，不覆盖
-  fs.copyFileSync(r.lrc_path, base + '.lrc');
+  const dest = base + '.lrc';
+  if (fs.existsSync(dest)) return true; // 已有歌词，不覆盖
+  const tBase = path.basename(String(track.path || '')).replace(/\.[^.]+$/, '').toLowerCase();
+  let r = db.findLyricByTitle(track.title || track.name, track.artist || '') ||
+          db.findLyricByTrack(track.track_key);
+  if (!r) {
+    // 文件名兜底：lrc 文件名与音频文件名双向包含比对
+    const all = db.listLyricIndex(3000);
+    r = all.find((row) => {
+      const lb = path.basename(row.lrc_path, path.extname(row.lrc_path)).toLowerCase();
+      return lb && (lb === tBase || lb.includes(tBase) || tBase.includes(lb));
+    }) || null;
+  }
+  if (!r || !fs.existsSync(r.lrc_path)) return false;
+  // 回填索引：把这条歌词关联到曲目 key，下次直接命中
+  if (track.track_key) db.addLyricIndex(track.track_key, r.lrc_path, track.title || track.name, track.artist || '');
+  fs.copyFileSync(r.lrc_path, dest);
   return true;
 }
 
 function applyAll(limit = 200) {
   const tracks = db.listRawTracks(limit);
   let applied = 0;
-  for (const t of tracks) if (apply(t)) applied++;
-  return { total: tracks.length, applied };
+  const unmatched = [];
+  for (const t of tracks) {
+    if (apply(t)) applied++;
+    else unmatched.push((t.title || t.name || t.path || '').slice(0, 60));
+  }
+  return { total: tracks.length, applied, unmatched: unmatched.slice(0, 10) };
 }
 
 function importIntoMedia(dir, mediaDir) {

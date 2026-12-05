@@ -175,10 +175,18 @@ function addLyricIndex(trackKey, lrcPath, title, artist) {
     .run(String(trackKey), String(lrcPath), String(title || ''), String(artist || ''), now());
 }
 function findLyricByTitle(title, artist) {
-  return db.prepare(`SELECT lrc_path FROM lyric_index
-                     WHERE title = ? COLLATE NOCASE OR (artist != '' AND artist = ? COLLATE NOCASE)
-                     ORDER BY imported_at DESC LIMIT 1`)
-    .get(String(title || ''), String(artist || '')) || null;
+  const t = String(title || '').trim();
+  if (!t) return null;
+  const pat = '%' + t + '%';
+  // 双向 LIKE（lrc 文件名常带后缀/序号/feat. 等），歌手相同者优先
+  return db.prepare(`SELECT lrc_path, title AS lrc_title, artist AS lrc_artist FROM lyric_index
+                     WHERE title LIKE ? COLLATE NOCASE OR ? LIKE ('%' || title || '%') COLLATE NOCASE
+                     ORDER BY (artist = ? COLLATE NOCASE) DESC, LENGTH(title) ASC, imported_at DESC LIMIT 1`)
+    .get(pat, t, String(artist || '')) || null;
+}
+function listLyricIndex(limit = 3000) {
+  return db.prepare('SELECT track_key, lrc_path, title, artist FROM lyric_index ORDER BY imported_at DESC LIMIT ?')
+    .all(Math.min(Math.max(Number(limit) || 3000, 1), 5000));
 }
 function findLyricByTrack(trackKey) {
   return db.prepare('SELECT lrc_path FROM lyric_index WHERE track_key = ? LIMIT 1').get(String(trackKey)) || null;
@@ -197,10 +205,11 @@ function ownerExists() {
   return !!db.prepare('SELECT id FROM users WHERE role = ? LIMIT 1').get('owner');
 }
 
-function createUser({ id, account, displayName, passHash, salt, role }) {
-  db.prepare(`INSERT INTO users (id, account, display_name, pass_hash, salt, role, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, account, displayName || '', passHash, salt, role || 'member', now());
+function createUser({ id, account, displayName, passHash, salt, role, email }) {
+  db.prepare(`INSERT INTO users (id, account, display_name, pass_hash, salt, role, email, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, account, displayName || '', passHash, salt, role || 'member',
+         String(email || '').trim().toLowerCase(), now());
   return findUserByAccount(account);
 }
 
@@ -439,7 +448,7 @@ module.exports = {
   getSetting, setSetting, listSettings, findUserByEmail, setUserEmail,
   getEmailCode, putEmailCode, bumpEmailCodeAttempts, deleteEmailCode, hasColumn, listRawTracks,
   deleteUser, setUserRole, updateUserPassword, ownerCount, deleteTrack, allSessions, systemStats,
-  setUserBanned, isBanned, addLyricIndex, findLyricByTitle, findLyricByTrack, countLyrics,
+  setUserBanned, isBanned, addLyricIndex, findLyricByTitle, findLyricByTrack, countLyrics, listLyricIndex,
   createSession, getSession, updateSessionRefresh, revokeSession, revokeAllSessions, listDevices,
   putCredential, getCredential, credentialStatus,
   upsertTracks, trackCount, listTracks, getTrack, publicTrack,

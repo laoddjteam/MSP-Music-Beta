@@ -11,7 +11,7 @@
   },
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "electron . --no-sandbox",
     "build:ui": "node build.mjs",
     "dev:ui": "node build.mjs --watch",
     "watch:ui": "node build.mjs --watch",
@@ -19,7 +19,7 @@
     "plugin:keygen": "node tools/plugin-pack.mjs keygen",
     "plugin:pack": "node tools/plugin-pack.mjs pack",
     "build:engine": "cd msp-audio-engine && cargo build --release && cd .. && node scripts/copy-engine.mjs",
-    "test:smoke": "electron . --nav-test",
+    "test:smoke": "electron . --nav-test --no-sandbox",
     "test:unit": "node --test tests/*.test.mjs",
     "pack": "electron-builder --dir",
     "dist": "electron-builder"

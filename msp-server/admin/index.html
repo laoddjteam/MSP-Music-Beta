@@ -88,6 +88,7 @@ label.check input{width:auto;margin:0}
       <div class="card"><h2>新建用户</h2><div class="form-grid">
         <div><label>账号</label><input id="newAccount" placeholder="3-64 位小写字母数字"></div>
         <div><label>显示名</label><input id="newDisplay" placeholder="可选"></div>
+        <div><label>邮箱</label><input id="newEmail" placeholder="可选，用于验证码登录"></div>
         <div><label>密码</label><input id="newPassword" type="password" placeholder="至少 8 位"></div>
         <div><label>角色</label><select id="newRole"><option value="member">member</option><option value="guest">guest</option><option value="owner">owner</option></select></div>
       </div><button id="createUserBtn">创建用户</button><div class="msg" id="userMsg"></div></div>
@@ -100,6 +101,10 @@ label.check input{width:auto;margin:0}
         <h3>内存</h3><div class="bar"><i id="memBar" style="width:0"></i></div><p class="hint" id="memText"></p>
         <h3>磁盘（媒体目录）</h3><div class="bar"><i id="diskBar" style="width:0"></i></div><p class="hint" id="diskText"></p></div>
       <div class="card"><h2>运行信息</h2><table><tbody id="runtime"></tbody></table></div>
+      <div class="card"><h2>运行日志</h2>
+        <div class="row"><button id="logRefreshBtn">刷新</button><button class="ghost" id="logAutoBtn">自动刷新：关</button><button class="ghost" id="logDownloadBtn">下载完整日志</button></div>
+        <pre id="log-view" style="max-height:340px;overflow:auto;font-size:11.5px;line-height:1.55;background:var(--surface-2);padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-all;margin:10px 0 0;">加载中…</pre>
+      </div>
     </div>
     <div class="pane" id="pane-lyrics">
       <div class="card"><h2>本地歌词库</h2>

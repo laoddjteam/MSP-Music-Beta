@@ -22,14 +22,19 @@ let engineKind = 'mpv';
 let activeEngine = mpvEngine;
 function setEngineKind(kind) {
   const next = kind === 'native' ? nativeEngine : mpvEngine;
-  if (next === activeEngine) return engineKind;
   const prev = activeEngine;
+  if (next === prev) return engineKind;
   prev.removeAllListeners();
   prev.quit().catch(() => {});
   activeEngine = next;
   engineKind = next === nativeEngine ? 'native' : 'mpv';
   bindEngineEvents(activeEngine);
+  try { fs.writeFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), JSON.stringify({ kind: engineKind })); } catch {}
   return engineKind;
+}
+// 引擎调试日志：写入 userData/engine-debug.log，便于离线排查
+function engineDebugLog(msg) {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'engine-debug.log'), '[' + new Date().toISOString() + '] ' + msg + '\n'); } catch {}
 }
 const libraryDb = require('./db');
 const pluginHost = require('./plugin-host').host;
@@ -39,12 +44,21 @@ const updateState = require('./update-state');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 // Windows 系统媒体控件（SMTC）身份：必须在 ready 前设置，否则媒体弹窗显示"未知应用"
 app.setAppUserModelId('MSPMusic');
+// 调试/迁移用：允许通过环境变量重定向 userData（诊断单实例锁被拒时使用）
+if (process.env.MSP_USER_DATA) {
+  app.setPath('userData', process.env.MSP_USER_DATA);
+}
 // ── 性能优化（v26.9.14）──
 // 旧版曾用 disable-gpu-compositing 规避个别 GPU 驱动的 damage 跟踪失效，
 // 但该开关强制所有 UI 走 CPU 软件合成，导致播放时 CPU 占用 30%+、风扇狂转。
 // Electron 33 (Chromium 130+) 合成器已稳定，恢复 GPU 合成可把 CPU 降到 5% 以内。
 // 若极少数驱动仍出现不重绘，可加 --disable-features=CalculateNativeWinOcclusion 兜底。
 app.commandLine.appendSwitch('disable-gpu-watchdog');
+// Chromium 沙箱兼容性开关（2026-12-04）：
+// 本机系统环境下 Chromium 沙箱初始化即崩（退出码 0x80000003 STATUS_BREAKPOINT，
+// 连 electron 自带欢迎页都崩），--disable-gpu-sandbox 不够，必须完整 no-sandbox。
+// 本地音乐播放器风险可控；若日后系统更新修复了沙箱，删掉下面这行即可恢复。
+app.commandLine.appendSwitch('no-sandbox');
 // 视频叠加层：MV 播放时让 B站 DASH 视频走 DirectComposition 硬件叠加层，
 // 降低 GPU 合成开销（旧版因透明窗口欠曝问题禁用，现窗口非透明，可安全启用）。
 // 保留可由用户在设置中切换的余地，默认启用硬件路径。
@@ -171,6 +185,8 @@ let mspLoginWin = null;     // MSP Music 服务器登录窗口
 //  - 勾选"保持自动登录"→ 启动时自动续期直开主窗口；否则每次启动要求登录
 // ============================================================
 const MSP_SESSION_FILE = () => path.join(app.getPath('userData'), 'msp-session.json');
+// 「跳过登录，本地使用」标记：存在时启动不再弹登录窗，托盘菜单可重新登录
+const MSP_SKIP_FILE = () => path.join(app.getPath('userData'), 'msp-skip.json');
 const MSP_ACCESS_TTL = 15 * 60;
 
 function loadMspSession() {
@@ -236,6 +252,8 @@ function getActiveMspSession() {
 }
 // 启动时自动登录：有勾选自动登录的会话且 refresh 可用 → 直接进主窗口
 async function mspAutoLogin() {
+  // 用户选择过「跳过登录，本地使用」：不再弹登录窗，直开主窗口
+  if (fs.existsSync(MSP_SKIP_FILE())) return true;
   const sess = loadMspSession();
   if (!sess || !sess.auto) return false;
   const now = Math.floor(Date.now() / 1000);
@@ -265,8 +283,59 @@ function createMspLoginWindow() {
   mspLoginWin.once('ready-to-show', () => mspLoginWin.show());
   mspLoginWin.on('closed', () => { mspLoginWin = null; });
 }
+/** 打开 MSP 登录窗口（托盘/设置页共用）：清「跳过」标记，聚焦或新建登录窗口 */
+function openMspLoginWindow() {
+  try { fs.unlinkSync(MSP_SKIP_FILE()); } catch {}
+  if (mspLoginWin && !mspLoginWin.isDestroyed()) { mspLoginWin.show(); mspLoginWin.focus(); }
+  else createMspLoginWindow();
+}
 function registerMspLoginIpc() {
   ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
+  // 渲染层引擎调试日志 → 落盘
+  ipcMain.on('engine:debug', (_e, msg) => engineDebugLog('[renderer] ' + msg));
+  // 从设置页打开登录窗口（清「跳过」标记）
+  ipcMain.handle('msp-open-login', () => { openMspLoginWindow(); return { ok: true }; });
+  // 设置页读取当前 MSP 会话
+  ipcMain.handle('msp-session-info', () => {
+    const s = getActiveMspSession();
+    return s ? { hasSession: true, account: s.account || '', server: s.server || '' } : { hasSession: false };
+  });
+  // 通用 MSP API 代理：自动带 access token，401 自动刷新重试一次
+  ipcMain.handle('msp-request', async (_e, req) => {
+    try {
+      let sess = loadMspSession();
+      if (!sess && global.__mspSessionMemory) sess = global.__mspSessionMemory;
+      if (!sess || !sess.server || !sess.access) return { status: 0, error: '未登录 MSP 服务器' };
+      if (sess.accessExp && sess.accessExp < Math.floor(Date.now() / 1000) + 30 && sess.refresh) {
+        sess = (await mspTryRefresh(sess)) || sess;
+      }
+      const doReq = () => axios({
+        url: mspServerUrl(sess.server) + String((req && req.path) || ''),
+        method: (req && req.method) || 'GET',
+        headers: { Accept: 'application/json', Authorization: 'Bearer ' + sess.access },
+        data: req && req.body,
+        responseType: (req && req.responseType) || 'json',
+        timeout: 15000,
+        validateStatus: () => true,
+      });
+      let resp = await doReq();
+      if (resp.status === 401 && sess.refresh) {
+        sess = (await mspTryRefresh(sess)) || sess;
+        resp = await doReq();
+      }
+      return { status: resp.status, data: resp.data };
+    } catch (e) {
+      return { status: 0, error: e.message };
+    }
+  });
+  // 跳过登录（本地模式）：记录标记，直接进主窗口；托盘菜单「MSP 服务器登录」可随时回来
+  ipcMain.handle('msp-login:skip', () => {
+    try { fs.writeFileSync(MSP_SKIP_FILE(), JSON.stringify({ skippedAt: new Date().toISOString() }), 'utf8'); } catch {}
+    if (mspLoginWin && !mspLoginWin.isDestroyed()) mspLoginWin.close();
+    mspLoginWin = null;
+    if (!mainWindow) createWindow();
+    return { ok: true };
+  });
   ipcMain.handle('msp-login:password', async (_e, { server, account, password, autoLogin }) => {
     try {
       const d = await mspApi(server, '/api/v1/auth/login', { account, password, device: 'desktop-app' });
@@ -328,7 +397,11 @@ function registerMspLoginIpc() {
       global.__mspPendingTokens = null;
     }
     if (mspLoginWin && !mspLoginWin.isDestroyed()) mspLoginWin.close();
-    if (!mainWindow) createWindow(); else { mainWindow.show(); }
+    try { fs.unlinkSync(MSP_SKIP_FILE()); } catch {} // 真实登录成功后清除「跳过」标记
+    if (!mainWindow) createWindow(); else {
+      mainWindow.show();
+      try { mainWindow.webContents.send('msp-session-changed'); } catch {}
+    }
     return { ok: true };
   });
   ipcMain.handle('msp-get-token', () => {
@@ -346,10 +419,19 @@ function registerMspLoginIpc() {
       try { await mspApi(s.server, '/api/v1/auth/logout', {}, s.access); } catch {}
     }
     clearMspSession(); global.__mspSessionMemory = null;
+    global.__mspPendingTokens = null;
     return { ok: true };
   });
 }
 registerMspLoginIpc();
+
+// 恢复用户上次选择的音频引擎（重启后保持 自研 Rust / mpv 选择）
+app.whenReady().then(() => {
+  try {
+    const k = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), 'utf8'));
+    if (k && k.kind) { setEngineKind(k.kind); console.log('[engine] 恢复引擎类型:', k.kind); }
+  } catch { /* 首次运行无记录 */ }
+});
 
 // 元数据请求队列（串行处理，防止并发限流）
 const metaQueue = [];
@@ -3741,6 +3823,7 @@ function createTray() {
   tray.setToolTip('MSP Music-Beta');
   const contextMenu = Menu.buildFromTemplate([
     { label: '显示主界面', click: () => showMainWindow() },
+    { label: 'MSP 服务器登录', click: () => openMspLoginWindow() },
     { type: 'separator' },
     {
       label: '退出 MSP Music-Beta',
@@ -4208,7 +4291,7 @@ function bindEngineEvents(engine) {
   engine.on('track-change', (p) => engineBroadcast({ type: 'track-change', path: p && p.path }));
   engine.on('file-error', (msg) => engineBroadcast({ type: 'file-error', message: msg }));
   engine.on('loaded', (p) => engineBroadcast({ type: 'loaded', path: p }));
-  engine.on('log', (line) => console.log('[' + engineKind + ']', line));
+  engine.on('log', (line) => { console.log('[' + engineKind + ']', line); engineDebugLog('[' + engineKind + '] ' + line); });
   engine.on('exit', () => engineBroadcast({ type: 'engine-exit' }));
 }
 bindEngineEvents(activeEngine);
@@ -4224,14 +4307,17 @@ ipcMain.handle('engine:status', () => {
 });
 ipcMain.handle('engine:devices', () => activeEngine.listDevices());
 ipcMain.handle('engine:play', async (_e, opts) => {
+  const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
+  engineDebugLog(`play: kind=${engineKind} exclusive=${exclusive} device=${device || 'auto'} file=${file}`);
   try {
-    const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
     if (device) await activeEngine.useDevice(device);
     if (typeof softvol === 'boolean') await activeEngine.start({ softvol });
     await activeEngine.load(file, { exclusive, start, end });
+    engineDebugLog('play ok');
     return { ok: true };
   } catch (err) {
     console.error('[engine:play]', err.message);
+    engineDebugLog('play FAILED: ' + err.message);
     return { ok: false, error: err.message };
   }
 });
@@ -4812,6 +4898,7 @@ ipcMain.handle('fs-delete', async (event, targetPath) => {
 // 单实例锁：已最小化到托盘时再次启动/点击图标，聚焦恢复已有窗口而非开第二个
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
+  console.error('[single-instance] 单实例锁被占用（已有 MSPMusic 实例在运行，可能在托盘），本次启动退出。');
   app.quit();
 } else {
   app.on('second-instance', () => {

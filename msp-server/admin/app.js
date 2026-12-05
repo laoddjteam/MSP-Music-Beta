@@ -120,7 +120,7 @@ async function loadAll() {
     await loadOverview();
     if (currentPane === 'library') await loadLibrary();
     if (currentPane === 'users') await loadUsers();
-    if (currentPane === 'system') await loadSystem();
+    if (currentPane === 'system') { await loadSystem(); loadLogs(); }
     if (currentPane === 'backup') await loadBackups();
     if (currentPane === 'lyrics') await loadLyrics();
     if (currentPane === 'domain') await loadDomain();
@@ -128,6 +128,30 @@ async function loadAll() {
     if (currentPane === 'settings') await loadSettings();
   } catch (e) { console.error(e); }
 }
+let logTimer = null;
+async function loadLogs() {
+  try {
+    const d = await api('/api/v1/admin/logs?limit=400');
+    const el = $('log-view');
+    el.textContent = (d.path ? '来源: ' + d.path + '\n\n' : '') + (d.lines || []).join('\n');
+    el.scrollTop = el.scrollHeight;
+  } catch (e) { const el = $('log-view'); if (el) el.textContent = '读取失败: ' + e.message; }
+}
+document.addEventListener('DOMContentLoaded', () => {});
+$('logRefreshBtn').onclick = loadLogs;
+$('logAutoBtn').onclick = () => {
+  if (logTimer) { clearInterval(logTimer); logTimer = null; $('logAutoBtn').textContent = '自动刷新：关'; }
+  else { logTimer = setInterval(() => { if (currentPane === 'system') loadLogs(); }, 4000); $('logAutoBtn').textContent = '自动刷新：开'; }
+};
+$('logDownloadBtn').onclick = async () => {
+  try {
+    const r = await fetch('/api/v1/admin/logs/download', { headers: { Authorization: 'Bearer ' + token } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'msp-server.log'; a.click();
+  } catch (e) { alert('下载失败: ' + e.message); }
+};
 async function enter() {
   $('loginWrap').style.display = 'none'; $('app').style.display = '';
   await loadAll(); clearInterval(timer); timer = setInterval(() => loadAll(), 30000);
@@ -146,10 +170,10 @@ $('refreshBtn').onclick = () => loadAll().catch(e => alert(e.message));
 $('password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 
 $('createUserBtn').onclick = async () => {
-  const body = { account: $('newAccount').value.trim(), displayName: $('newDisplay').value.trim(), password: $('newPassword').value, role: $('newRole').value };
+  const body = { account: $('newAccount').value.trim(), displayName: $('newDisplay').value.trim(), email: $('newEmail').value.trim(), password: $('newPassword').value, role: $('newRole').value };
   try {
     await api('/api/v1/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    msg($('userMsg'), '用户已创建'); $('newAccount').value = ''; $('newPassword').value = ''; loadUsers();
+    msg($('userMsg'), '用户已创建'); $('newAccount').value = ''; $('newPassword').value = ''; $('newEmail').value = ''; loadUsers();
   } catch (e) { msg($('userMsg'), e.message, false); }
 };
 $('revokeAllBtn').onclick = async () => {
@@ -214,7 +238,7 @@ $('scanLyricsBtn').onclick = async () => {
 };
 $('applyLyricsBtn').onclick = async () => {
   msg($('lyricMsg'), '导入中…');
-  try { const r = await api('/api/v1/admin/lyrics/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"limit":200}' }); msg($('lyricMsg'), `匹配 ${r.applied} / ${r.total} 首`); loadLyrics(); }
+  try { const r = await api('/api/v1/admin/lyrics/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"limit":200}' }); msg($('lyricMsg'), `匹配 ${r.applied} / ${r.total} 首${r.unmatched && r.unmatched.length ? '；未匹配: ' + r.unmatched.join('、') : ''}`); loadLyrics(); }
   catch (e) { msg($('lyricMsg'), e.message, false); }
 };
 $('importLyricsBtn').onclick = async () => {

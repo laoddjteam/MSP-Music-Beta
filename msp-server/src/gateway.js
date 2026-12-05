@@ -222,7 +222,11 @@ function createGateway(cfg, secret) {
         return sendJson(res, 401, { error: { code: 'E_INVALID_CREDENTIALS', message: '账号或密码错误' } });
       }
       failures.delete(key);
-      const user = db.findUserByAccount(body.account);
+      // auth.login 支持账号或邮箱登录，这里同步两种查找方式（否则邮箱登录时 user 为 null）
+      let user = db.findUserByAccount(body.account);
+      if (!user && String(body.account || '').includes('@')) {
+        user = db.findUserByEmail(String(body.account).trim().toLowerCase());
+      }
       db.writeAudit({ userId: user.id, action: 'login', ip: ip(req), ua: req.headers['user-agent'], ok: true });
       return sendJson(res, 200, { ...tokens, user: { id: user.id, account: user.account, role: user.role } });
     }
@@ -326,7 +330,10 @@ function createGateway(cfg, secret) {
     const mUrl = /^\/api\/v1\/stream\/([0-9a-f]{16})\/url$/.exec(p);
     if (mUrl && method === 'POST') {
       if (!db.getTrack(mUrl[1])) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '曲目不存在' } });
-      return sendJson(res, 200, { url: signedUrl(mUrl[1], ctx.session.device_id, 60), expires_in: 60 });
+      const urlBody = await readBody(req);
+      // 桌面客户端一首歌几分钟 + seek 多次 Range 请求，60s 会中途断流；允许最长 24h
+      const ttl = Math.min(Math.max(Number(urlBody && urlBody.ttl) || 60, 60), 86400);
+      return sendJson(res, 200, { url: signedUrl(mUrl[1], ctx.session.device_id, ttl), expires_in: ttl });
     }
 
     if (p === '/api/v1/favorites') {
@@ -439,9 +446,13 @@ function createGateway(cfg, secret) {
       if (password.length < 8) return sendJson(res, 400, { error: { code: 'E_WEAK_PASSWORD', message: '密码至少 8 位' } });
       if (db.findUserByAccount(account)) return sendJson(res, 409, { error: { code: 'E_EXISTS', message: '账号已存在' } });
       const role = ['owner', 'member', 'guest'].includes(body.role) ? body.role : 'member';
+      // 邮箱（可选）：格式校验 + 全局唯一，创建后用户可直接用邮箱走验证码登录
+      const email = String(body.email || '').trim().toLowerCase();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sendJson(res, 400, { error: { code: 'E_BAD_EMAIL', message: '邮箱格式不正确' } });
+      if (email && db.findUserByEmail(email)) return sendJson(res, 409, { error: { code: 'E_EMAIL_EXISTS', message: '邮箱已被其他用户绑定' } });
       const { hash, salt } = auth.hashPassword(password);
       const created = db.createUser({ id: crypto.randomBytes(12).toString('hex'), account,
-        displayName: String(body.displayName || account).slice(0, 60), passHash: hash, salt, role });
+        displayName: String(body.displayName || account).slice(0, 60), passHash: hash, salt, role, email });
       db.writeAudit({ userId: user.id, action: 'user.create:' + account, ip: ip(req), ua: req.headers['user-agent'], ok: true });
       return sendJson(res, 200, { ok: true, user: { id: created.id, account: created.account, role: created.role } });
     }
@@ -501,6 +512,45 @@ function createGateway(cfg, secret) {
         clients: clients.size,
         time: db.now(),
       });
+    }
+
+    // ── 运行日志（owner）：读 RUNDIR/msp-server.log 或 fnOS 应用日志 ──
+    if (p === '/api/v1/admin/logs' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const fs = require('fs');
+      const candidates = [
+        path.join(path.dirname(cfg.dataDir), 'msp-server.log'),
+        '/var/log/apps/mspmusic.log',
+      ];
+      const logPath = candidates.find((c) => fs.existsSync(c)) || '';
+      let lines = [];
+      if (logPath) {
+        try {
+          const raw = fs.readFileSync(logPath, 'utf8');
+          const lim = Math.min(Math.max(Number(urlObj.searchParams.get('limit')) || 300, 10), 5000);
+          lines = raw.split(/\r?\n/).filter(Boolean).slice(-lim);
+        } catch (e) { lines = ['读取日志失败: ' + e.message]; }
+      } else {
+        lines = ['未找到日志文件（候选: ' + candidates.join(', ') + '）'];
+      }
+      return sendJson(res, 200, { path: logPath, lines });
+    }
+    if (p === '/api/v1/admin/logs/download' && method === 'GET') {
+      if (user.role !== 'owner') return sendJson(res, 403, { error: { code: 'E_FORBIDDEN', message: '需要管理员权限' } });
+      const fs = require('fs');
+      const candidates = [
+        path.join(path.dirname(cfg.dataDir), 'msp-server.log'),
+        '/var/log/apps/mspmusic.log',
+      ];
+      const logPath = candidates.find((c) => fs.existsSync(c)) || '';
+      if (!logPath) return sendJson(res, 404, { error: { code: 'E_NOT_FOUND', message: '没有日志文件' } });
+      const buf = fs.readFileSync(logPath);
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="msp-server.log"',
+        'Content-Length': buf.length,
+      });
+      return res.end(buf);
     }
 
     if (p === '/api/v1/admin/sessions' && method === 'GET') {

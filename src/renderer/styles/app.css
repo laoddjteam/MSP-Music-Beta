@@ -47,6 +47,7 @@
       --card: #FFFFFF;
       --border: #EAE9E7;
       --text: #1C1B1A;
+      --text-primary: #1C1B1A;
       --text-2: #6B6A68;
       --text-3: #9C9A97;
       --text-muted: #9C9A97;
@@ -105,6 +106,7 @@
       --card: #22211E;
       --border: #302E2A;
       --text: #ECEAE6;
+      --text-primary: #ECEAE6;
       --text-2: #B8B5AE;
       --text-3: #8A8881;
       --text-muted: #8A8881;
@@ -3178,7 +3180,7 @@
       gap: 4px;
       flex-shrink: 0;
       overflow-x: auto;
-      max-width: min(55vw, 480px);
+      max-width: min(62vw, 620px);
     }
     .pf-btn {
       border: none;
@@ -5357,6 +5359,7 @@
       backdrop-filter: blur(var(--wp-blur, 30px));
       /* 面板内部的文字/底色令牌：随黑/白遮罩自动切换 */
       --text: var(--wp-panel-text);
+      --text-primary: var(--wp-panel-text);
       --text-2: var(--wp-panel-text-2);
       --text-3: var(--wp-panel-text-3);
       --text-muted: var(--wp-panel-text-3);
@@ -5410,6 +5413,7 @@
     /* 历史页正文与小控件统一跟随黑/白遮罩，避免透明玻璃上的文字失去对比度 */
     body.bg-active #history-view {
       --text: var(--wp-panel-text);
+      --text-primary: var(--wp-panel-text);
       --text-2: var(--wp-panel-text-2);
       --text-3: var(--wp-panel-text-3);
       --text-muted: var(--wp-panel-text-3);
@@ -5462,6 +5466,7 @@
       -webkit-backdrop-filter: blur(var(--wp-blur, 30px));
       backdrop-filter: blur(var(--wp-blur, 30px));
       --text: var(--wp-panel-text);
+      --text-primary: var(--wp-panel-text);
       --text-2: var(--wp-panel-text-2);
       --text-3: var(--wp-panel-text-3);
       --text-muted: var(--wp-panel-text-3);

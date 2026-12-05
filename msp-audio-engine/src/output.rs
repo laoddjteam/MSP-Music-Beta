@@ -379,7 +379,7 @@ pub fn self_test() -> Result<(), String> {
     ));
     // 独占候选（S16 兼容性最好）
     {
-        let mut ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
+        let ac = device.get_iaudioclient().map_err(|e| e.to_string())?;
         for (store, valid, st, fmt_name) in [
             (16usize, 16usize, wasapi::SampleType::Int, "S16"),
             (32, 32, wasapi::SampleType::Float, "F32"),
@@ -430,7 +430,7 @@ pub fn self_test() -> Result<(), String> {
 
 /// 自检实际渲染（ac 已 Initialize）
 fn self_test_render(
-    mut ac: wasapi::AudioClient,
+    ac: wasapi::AudioClient,
     wf: wasapi::WaveFormat,
     rate: u32,
     exclusive: bool,

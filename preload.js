@@ -81,6 +81,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineKind: () => ipcRenderer.invoke('engine:kind'),
   /** 切换引擎：'mpv'（默认）| 'native'（自研 Rust） */
   engineSetKind: (kind) => ipcRenderer.invoke('engine:setKind', kind),
+  /** ── MSP 服务器账号（设置页）── */
+  /** 打开 MSP 登录窗口（清除「跳过登录」标记） */
+  mspOpenLogin: () => ipcRenderer.invoke('msp-open-login'),
+  /** 当前 MSP 会话：{ hasSession, account, server } 或 { hasSession: false } */
+  mspSessionInfo: () => ipcRenderer.invoke('msp-session-info'),
+  /** 退出 MSP 登录：清除本地会话 */
+  mspLogout: () => ipcRenderer.invoke('msp-logout'),
+  /** 登录状态变化推送（登录窗口完成后触发） */
+  onMspSessionChanged: (cb) => ipcRenderer.on('msp-session-changed', () => cb()),
+  /** MSP API 代理：{ path, method?, body? } → { status, data }，自动带 token + 刷新 */
+  mspRequest: (req) => ipcRenderer.invoke('msp-request', req),
+  /** 引擎调试日志（fire-and-forget，写入 userData/engine-debug.log） */
+  engineDebug: (msg) => ipcRenderer.send('engine:debug', String(msg || '')),
   /** 选择 FIR 卷积脉冲响应文件，返回路径或 null */
   pickIrFile: () => ipcRenderer.invoke('pick-ir-file'),
   /** 选择 APO 配置文件，返回 { path, content } 或 null */

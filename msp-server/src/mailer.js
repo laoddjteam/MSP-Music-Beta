@@ -7,6 +7,8 @@ const net = require('net');
 const tls = require('tls');
 
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
+// RFC 2047：主题含非 ASCII（中文）时按 B 编码，避免部分客户端乱码
+const encSubject = (s) => /[^\x00-\x7F]/.test(String(s)) ? `=?utf-8?B?${b64(s)}?=` : String(s);
 
 function send(cfg, to, subject, text) {
   return new Promise((resolve, reject) => {
@@ -88,7 +90,7 @@ function send(cfg, to, subject, text) {
           socket.write([
             'From: MSP Music <' + (cfg.from || cfg.user) + '>',
             'To: ' + to,
-            'Subject: ' + subject,
+            'Subject: ' + encSubject(subject),
             'MIME-Version: 1.0',
             'Content-Type: text/plain; charset=utf-8',
             'Content-Transfer-Encoding: base64',

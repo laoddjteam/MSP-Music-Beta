@@ -84,7 +84,8 @@ class NativeEngine extends EventEmitter {
       for (let i = 0; i < 25; i++) {
         try {
           const r = await this._request('ping', {}, 400);
-          if (r && r.ok) { ok = true; break; }
+          // _request 返回 msg.data（{pong:true}），envelope 的 ok 在外层——两者都接受
+          if (r && (r.ok || r.pong)) { ok = true; break; }
         } catch { /* 继续重试 */ }
         await new Promise((r) => setTimeout(r, 200));
       }
