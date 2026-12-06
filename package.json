@@ -1,118 +1,10 @@
 {
-  "name": "msp-music-beta",
-  "version": "26.12.5",
+  "name": "electron-music-player",
+  "version": "26.10.4",
   "description": "Local Electron Music Player with ID3/LRC/MusicBrainz integration",
-  "author": "sunji621 <sunjin1597532012@163.com>",
-  "license": "GPL-3.0",
-  "homepage": "https://github.com/laoddjteam/MSP-Music-Beta",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/laoddjteam/MSP-Music-Beta.git"
-  },
+  "author": "MSP Music",
+  "homepage": "https://github.com/mspmusic/mspmusic",
   "main": "main.js",
-  "scripts": {
-    "start": "electron . --no-sandbox",
-    "build:ui": "node build.mjs",
-    "dev:ui": "node build.mjs --watch",
-    "watch:ui": "node build.mjs --watch",
-    "version:set": "node scripts/set-version.mjs",
-    "plugin:keygen": "node tools/plugin-pack.mjs keygen",
-    "plugin:pack": "node tools/plugin-pack.mjs pack",
-    "build:engine": "cd msp-audio-engine && cargo build --release && cd .. && node scripts/copy-engine.mjs",
-    "test:smoke": "electron . --nav-test --no-sandbox",
-    "test:unit": "node --test tests/*.test.mjs",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder"
-  },
-  "build": {
-    "appId": "com.mspmusic.player.beta",
-    "productName": "MSPMusic Beta",
-    "electronDist": "node_modules/electron/dist",
-    "directories": {
-      "output": "release-new"
-    },
-    "files": [
-      "main.js",
-      "preload.js",
-      "login-preload.js",
-      "msp-login.html",
-      "msp-login-preload.js",
-      "native-engine.js",
-      "index.html",
-      "ui-shell.css",
-      "mpv-engine.js",
-      "default_cover.png",
-      "db.js",
-      "plugin-host.js",
-      "plugin-preload.js",
-      "plugins/**",
-      "install-manifest.json",
-      "update-state.js",
-      "updater/**",
-      "dist/**",
-      "dist/*.map"
-    ],
-    "extraResources": [
-      {
-        "from": "bin/mpv",
-        "to": "bin/mpv",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "bin/engine",
-        "to": "bin/engine",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "build/icon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "allowElevation": true,
-      "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh"
-    },
-    "linux": {
-      "target": [
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "tar.gz",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "build/icon.png",
-      "category": "AudioVideo",
-      "synopsis": "MSP Music - local music player (Beta)",
-      "maintainer": "MSP Music <msp@local>",
-      "artifactName": "MSPMusic-Beta-${version}-linux-${arch}.${ext}"
-    },
-    "nsis": {
-      "oneClick": true,
-      "perMachine": false,
-      "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico",
-      "shortcutName": "MSP Music Beta",
-      "artifactName": "MSPMusic-Beta-Setup-${version}.${ext}"
-    }
-  },
   "dependencies": {
     "axios": "^1.7.0",
     "iconv-lite": "^0.6.3",
@@ -121,10 +13,5 @@
     "opencc-js": "^1.4.2",
     "qrcode": "^1.5.4",
     "sql.js": "^1.17.0"
-  },
-  "devDependencies": {
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0",
-    "esbuild": "^0.28.2"
   }
 }

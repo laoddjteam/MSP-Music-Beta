@@ -2,127 +2,142 @@
 
 # 🎵 MSP Music (Beta)
 
-**本地优先的 Hi-Fi 音乐播放器 · 双引擎 Bit-perfect · 自建音乐服务器 · 歌手与刮削**
+**本地优先的 Hi-Fi 音乐播放器 · Bit-perfect 输出 · B站 MV · 局域网互通**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Platform](https://img.shields.io/badge/Platform-Windows-success.svg)]()
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Android-success.svg)]()
 [![Electron](https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white)]()
-[![Rust](https://img.shields.io/badge/Engine-Rust-DEA584?logo=rust&logoColor=white)]()
+[![SQLite](https://img.shields.io/badge/Library-SQLite-003B57?logo=sqlite&logoColor=white)]()
 
-[功能特性](#-核心特性) • [快速开始](#-快速开始) • [源码结构](#-源码结构) • [服务器部署](#-msp-server-服务器) • [完整手册](./docs/Manual.md)
+[功能特性](#-核心特性) • [新版界面](#-新版桌面界面) • [快速开始](#-快速开始) • [数据库](#-本地曲库数据库) • [完整手册](./docs/Manual.md)
 
 </div>
 
-<p align="center">
-  <img src="./docs/screenshot-onboarding.png" alt="MSP Music" width="760">
-</p>
-
 ---
-
-> 📌 当前版本：`v26.12.3`　|　Beta 阶段，欢迎提交 Issue。
-> 改版本号：`npm run version:set 26.12.3`，界面自动同步。
 
 ## 📖 简介
 
-**MSP Music** 是一款以本地曲库为核心的桌面 Hi-Fi 音乐播放器，由三部分组成：
+**MSP Music** 是一款面向**本地曲库**的跨平台音乐播放器。它不追求成为另一个在线音乐平台，而是把 **本地音乐管理、音质、可扩展性** 放在第一位。
 
-| 组件 | 说明 |
-|---|---|
-| **桌面客户端** | Electron 应用：曲库管理、播放、DSP、歌词、歌手页、插件 |
-| **自研 Rust 引擎** | WASAPI 独占/共享输出、FLAC/MP3/AAC 解码、DSP、ReplayGain（源码独立仓库，客户端内置编译版） |
-| **MSP Server** | NAS 音乐服务：曲库扫描刮削、账号、收藏同步、流地址签发（独立仓库） |
+电脑版使用 **Electron + mpv (FFmpeg)**，支持 WASAPI 独占、DSD/DoP 与专业 DSP；安卓版使用 **Java + WebView + Media3**，支持 SAF 授权、息屏播放与通知栏控制。两端可在同一 WiFi 下互相访问曲库。
+
+> 📌 **当前版本**：电脑版 `v26.11.22-Beta` / 安卓版 `v2.4.0`
+> 📌 项目处于 Beta 阶段，欢迎提交 Issue。
 
 ## ✨ 核心特性
 
-### 音频引擎（Bit-perfect）
-- **双引擎可切换**：自研 Rust 引擎（推荐）与 mpv / FFmpeg，重启保持选择
-- **WASAPI 独占输出**：绕过系统混音器，按音源原生采样率/位深直通声卡；独占不可用时自动回退共享
-- **实时信号路径面板**：来源编码（FLAC/AAC/PCM…）、采样率、位深、独占/共享一目了然
-- DSP：10 段 EQ、前置增益、声道平衡、立体声宽度、FIR 卷积、ReplayGain
-- CUE 分轨、断点续播、Gapless 预载
+- **🎵 Bit-perfect 音质**：mpv/FFmpeg 解码，WASAPI 独占输出，支持 DSD（DoP 直通）。
+- **🗄️ SQLite 本地曲库**：扫描结果、CUE 分轨、扫描缓存、标签与歌词统一落库，重启不再全盘重扫。
+- **📃 智能刮削与歌词**：QQ 音乐 / 网易云标签与封面，本地 `.lrc` 优先，逐行高亮，支持简繁转换。
+- **📺 B站 MV 模式**：搜索并播放当前歌曲的 B站 MV，1080P DASH 音视频流。
+- **🌐 局域网互通**：6 位配对码，电脑与手机互相串流曲库，无需拷贝文件。
+- **🎛 专业调音台**：均衡器、混响、Crossfeed、延迟校正等 DSP 工具。
+- **🖥 全新桌面 UI**：深色三栏、Hero 推荐、3D 封面卡堆、歌曲行操作节点、右侧播放队列、全屏播放页，支持深/浅主题。
+- **📱 移动端体验**：Media3 原生播放，锁屏/通知栏/蓝牙按键，SAF 授权无需存储权限。
 
-### 曲库与歌手
-- 多文件夹曲库扫描、封面/歌词刮削（网易云源，本地 .lrc 优先）
-- **歌手页**：按歌手聚合，官方歌手照片自动刮削，两栏浏览 + 歌手详情 + 播放全部
-- 专辑视图、我的收藏、最近播放、每日推荐、播放统计
-- 搜索聚合本地 / 服务器 / 网易云 / QQ / 酷狗 / YouTube / Spotify 来源
+## 🖥 新版桌面界面
 
-### MSP 服务器（自建云）
-- 账号登录（密码 + 邮箱验证码，SMTP 可配）、可跳过登录纯本地使用
-- 服务器曲库浏览与播放（限时签名流地址），封面 / 歌词同步
-- 收藏、播放记录云同步
-- 管理台：用户 / 曲库扫描刮削 / 运行日志 / 备份 / 邮箱验证码配置
+`v26.11.22-Beta` 对电脑版界面做了完整重做：
 
-### 体验
-- 深浅主题、自定义壁纸（玻璃面板文字色自适应）、液态玻璃质感
-- 歌曲卡片悬浮三点 → 背景虚化 → 功能圆环飞出菜单（播放 / 下一首播放 / 收藏 / 查看专辑 / 查看歌手 / 在文件夹中查看 / 歌曲信息）
-- 滚动歌词 / 翻译 / 全屏模式 / B 站 MV 叠加
-- 插件系统（音源 / 歌词能力扩展）
+- **三栏布局**：248px 侧栏 / 主内容区 / 322px 播放队列
+- **侧栏**：BETA 标识、浏览 / 音乐库 / 工具分组，本地模式状态卡
+- **首页**：真实每日推荐 Hero、最近添加、今晚的混音、曲库表格
+- **3D 封面卡堆**：拖拽、甩出、点击换页、自动轮换
+- **歌曲行 Action Node**：鼠标长悬浮后展开播放 / 收藏 / 专辑 / 更多
+- **Bencho 风格 Like**：心形弹跳、12 粒 bloom 粒子、只滚动变化的数字
+- **播放器**：92px 播放条 + 全屏播放页，保留原 mpv / 歌词 / DSP 能力
+- **深色 / 浅色**：两套完整主题，设置中即时切换
 
 ## 🚀 快速开始
 
+### 🖥️ 电脑版（Windows / Linux）
+
+1. 前往 [Releases](https://github.com/sunji621/MSP-Music-Beta/releases) 下载安装包。
+2. 安装并启动。
+3. 首次启动点击 **「添加音乐文件夹」**，扫描完成后点击歌曲播放。
+
+开发模式：
+
 ```bash
-# 客户端（Windows，Node 22+，Rust 工具链可选）
+git clone https://github.com/sunji621/MSP-Music-Beta.git
+cd MSP-Music-Beta
 npm install
-npm run build:engine   # 编译 Rust 引擎（bin/engine 内已有编译版可跳过）
-npm run build:ui       # 构建前端 bundle → dist/
-npm start              # 启动客户端
+npx electron .
 ```
 
-开发常用命令：
+### 📱 安卓版
+
+1. 下载并安装 `apk/MSPMusic-Beta-*.apk`。
+2. 冷启动白屏 7～12 秒属于 WebView 初始化，不是死机。
+3. 点击 **「添加音乐文件夹」**，选择目录并允许访问。
+
+## 🗄️ 本地曲库数据库
+
+从 `v26.11.22-Beta` 开始，电脑版曲库会写入 SQLite：
+
+```text
+%APPDATA%\msp-music-beta\music-library.db
+```
+
+包含：
+
+- `tracks`：曲目、CUE 分轨、标题/歌手/专辑/时长/歌词/元数据
+- `scan_dirs`：音乐目录 mtime 与扫描结果缓存
+- `kv`：预留配置与迁移数据
+
+特性：
+
+- 根目录 mtime 未变时，重启直接复用扫描结果，不再遍历整个磁盘
+- 旧 JSON 元数据缓存命中时自动回填数据库
+- 使用 [sql.js](https://github.com/sql-js/sql.js)（SQLite WebAssembly），数据库文件可用 DB Browser for SQLite 直接打开
+
+## 🧱 技术栈
+
+| 层 | 电脑版 | 安卓版 |
+|---|---|---|
+| 界面 | HTML/CSS/JS（`index.html` + `ui-shell.css`） | HTML/CSS/JS（`mobile.html`） |
+| 外壳 | Electron 33 | Java + WebView |
+| 播放 | mpv / FFmpeg | Media3 / ExoPlayer |
+| 数据 | SQLite（sql.js）+ JSON + localStorage | SQLite/SAF + localStorage |
+| 网络 | axios + 自定义协议 | Java 网络桥 |
+
+## 📁 目录结构（电脑版）
+
+```text
+.
+├─ index.html              # 电脑版界面与渲染层逻辑
+├─ ui-shell.css            # 新版 MSP UI 样式
+├─ main.js                 # Electron 主进程：扫描/刮削/IPC/托盘
+├─ preload.js              # contextBridge 白名单
+├─ db.js                   # SQLite 曲库数据库
+├─ mpv-engine.js           # mpv 进程封装
+├─ lan-server.js           # 局域网 HTTP + UDP 服务
+├─ login-preload.js        # 登录窗口 preload
+├─ docs/Manual.md          # 完整使用与开发手册
+└─ apk/                    # 安卓工程与安装包
+```
+
+## 🛠️ 开发与构建
 
 ```bash
-npm run watch:ui       # 监听 src/renderer 变化自动构建
-npm run test:unit      # 渲染层纯函数与插件/更新单测
-npm run test:smoke     # Electron 冒烟测试
-npm run version:set 26.12.3
+npm install        # 安装依赖
+npx electron .     # 开发运行
+npm run pack       # 生成未打包目录
+npm run dist       # 生成安装包
 ```
 
-> ⚠️ 客户端有单实例锁：重新构建后请**托盘彻底退出**旧实例再启动，否则唤起的是旧窗口。
+打包配置在 `package.json` 的 `build` 字段；`db.js` 已加入 `files`。
 
-> 服务器与 Rust 引擎源码已拆分到独立仓库；客户端内置已编译引擎，`npm run build:engine` 仅在本地存在引擎源码时可用。
+> 打包前请把 `mpv.exe` 放到 `bin/mpv/mpv.exe`（约 62 MB，未纳入 Git）。安装包生成在 `release-new/`；GitHub 下载慢时可设置 `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`。
 
-## 📦 源码结构
+## 📚 完整文档
 
-```
-├── main.js                  # Electron 主进程（窗口/托盘/登录/引擎调度/IPC）
-├── preload.js               # 渲染层安全桥接
-├── index.html               # 界面骨架
-├── db.js                    # 客户端本地 SQLite
-├── mpv-engine.js            # mpv 引擎适配层
-├── native-engine.js         # Rust 引擎适配层（stdin/stdout JSON-lines IPC）
-├── plugin-host.js           # 插件宿主
-├── update-state.js          # 更新器
-├── msp-login.html           # 独立登录窗口
-├── src/
-│   ├── renderer/main.js     # 渲染层全部逻辑（esbuild → dist/renderer.js）
-│   ├── renderer/styles/     # 主题样式源 → dist/app.css
-│   ├── lib/                 # 纯函数（LRC 解析、搜索评分…）
-│   └── core/                # 渲染层基础设施（视图注册、总线、store）
-├── bin/engine/              # Rust 引擎编译产物（预编译 exe）
-├── plugins/                 # 内置插件（bilibili / lrclib）
-├── scripts/                 # 构建/校验脚本
-├── tests/                   # 测试
-└── dist/                    # 构建产物（本地生成，不入库）
-```
+详细使用教程、架构、局域网协议、DSP、调试与发版流程见：
 
-## 🗂️ 相关仓库
+👉 **[《MSP Music 完整手册》](./docs/Manual.md)**
 
-本仓库只包含**桌面客户端**。以下组件拆分为独立仓库（待发布）：
+## ⚖️ 声明
 
-- **MSP Server** — NAS 音乐服务（曲库扫描刮削 / 账号 / 收藏同步 / 管理台），客户端在「设置 → 账号」中连接
-- **msp-audio-engine** — 自研 Rust 音频引擎源码（客户端内置编译产物）
-
-> 历史版本中这些组件曾在 `msp-server/`、`fnos/`、`msp-audio-engine/` 目录，现按组件拆分维护。
-
-## 🧩 插件系统
-
-插件运行在 `utilityProcess` 隔离进程中，只能经宿主提供的受控能力工作，拿不到 `ipcRenderer`、账号 Cookie 或裸 `spawn`。内置：`com.msp.bilibili`（B站音源）、`com.msp.lrclib`（歌词）。
-
-## 📚 完整手册
-
-安装、曲库、引擎调优、服务器运维、故障排查请看 **[docs/Manual.md](./docs/Manual.md)**。
-
-## 📄 License
-
-[GPL-3.0](./LICENSE)
+- 本项目采用 **GPL-3.0**，衍生作品需继续开源。
+- 仅供学习与个人本地音乐管理；在线音源版权归原平台及权利人所有。
+- 账号登录在平台官方页面完成，本软件不获取、不上传账号密码。

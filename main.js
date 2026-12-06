@@ -8,7 +8,7 @@
  *    全部歌词统一转换为简体中文，优先带简体翻译
  */
 
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Tray, Menu, nativeImage, protocol, net, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Tray, Menu, nativeImage, protocol, net, session, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -17,48 +17,39 @@ const { spawn, spawnSync } = require('child_process');
 const mmRaw = require('music-metadata');
 const mpvEngine = require('./mpv-engine');
 const nativeEngine = require('./native-engine');
-// 默认 mpv；用户可在设置里切换到自研 Rust 引擎，随时回退
+const lanServer = require('./lan-server');
+const libraryDb = require('./db');
+
+// ── 音频引擎切换（mpv / 自研 Rust）──
 let engineKind = 'mpv';
 let activeEngine = mpvEngine;
+/** 切换音频引擎并持久化选择（下次启动保持） */
 function setEngineKind(kind) {
   const next = kind === 'native' ? nativeEngine : mpvEngine;
   const prev = activeEngine;
-  if (next === prev) return engineKind;
-  prev.removeAllListeners();
-  prev.quit().catch(() => {});
-  activeEngine = next;
-  engineKind = next === nativeEngine ? 'native' : 'mpv';
-  bindEngineEvents(activeEngine);
-  try { fs.writeFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), JSON.stringify({ kind: engineKind })); } catch {}
+  if (next !== prev) {
+    try { prev.removeAllListeners(); } catch { /* 忽略 */ }
+    try { prev.quit(); } catch { /* 忽略 */ }
+    activeEngine = next;
+    engineKind = next === nativeEngine ? 'native' : 'mpv';
+    bindEngineEvents(activeEngine);
+  }
+  try {
+    fs.writeFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), JSON.stringify({ kind: engineKind }));
+  } catch { /* 忽略 */ }
   return engineKind;
 }
-// 引擎调试日志：写入 userData/engine-debug.log，便于离线排查
-function engineDebugLog(msg) {
-  try { fs.appendFileSync(path.join(app.getPath('userData'), 'engine-debug.log'), '[' + new Date().toISOString() + '] ' + msg + '\n'); } catch {}
-}
-const libraryDb = require('./db');
-const pluginHost = require('./plugin-host').host;
-const updateState = require('./update-state');
 
 // 防止登录页（QQ等）检测到自动化环境，须在 app ready 前设置
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 // Windows 系统媒体控件（SMTC）身份：必须在 ready 前设置，否则媒体弹窗显示"未知应用"
 app.setAppUserModelId('MSPMusic');
-// 调试/迁移用：允许通过环境变量重定向 userData（诊断单实例锁被拒时使用）
-if (process.env.MSP_USER_DATA) {
-  app.setPath('userData', process.env.MSP_USER_DATA);
-}
 // ── 性能优化（v26.9.14）──
 // 旧版曾用 disable-gpu-compositing 规避个别 GPU 驱动的 damage 跟踪失效，
 // 但该开关强制所有 UI 走 CPU 软件合成，导致播放时 CPU 占用 30%+、风扇狂转。
 // Electron 33 (Chromium 130+) 合成器已稳定，恢复 GPU 合成可把 CPU 降到 5% 以内。
 // 若极少数驱动仍出现不重绘，可加 --disable-features=CalculateNativeWinOcclusion 兜底。
 app.commandLine.appendSwitch('disable-gpu-watchdog');
-// Chromium 沙箱兼容性开关（2026-12-04）：
-// 本机系统环境下 Chromium 沙箱初始化即崩（退出码 0x80000003 STATUS_BREAKPOINT，
-// 连 electron 自带欢迎页都崩），--disable-gpu-sandbox 不够，必须完整 no-sandbox。
-// 本地音乐播放器风险可控；若日后系统更新修复了沙箱，删掉下面这行即可恢复。
-app.commandLine.appendSwitch('no-sandbox');
 // 视频叠加层：MV 播放时让 B站 DASH 视频走 DirectComposition 硬件叠加层，
 // 降低 GPU 合成开销（旧版因透明窗口欠曝问题禁用，现窗口非透明，可安全启用）。
 // 保留可由用户在设置中切换的余地，默认启用硬件路径。
@@ -177,263 +168,6 @@ let mainWindow = null;
 let tray = null;
 let isQuiting = false;      // true 时关闭窗口不再拦截（真正退出）
 let trayPrefs = { minimizeToTray: false }; // 关闭时"始终最小化到托盘"记忆
-let mspLoginWin = null;     // MSP Music 服务器登录窗口
-
-// ============================================================
-// MSP Music 服务器会话管理
-//  - 凭据存 userData/msp-session.json（refresh_token 30 天有效）
-//  - 勾选"保持自动登录"→ 启动时自动续期直开主窗口；否则每次启动要求登录
-// ============================================================
-const MSP_SESSION_FILE = () => path.join(app.getPath('userData'), 'msp-session.json');
-// 「跳过登录，本地使用」标记：存在时启动不再弹登录窗，托盘菜单可重新登录
-const MSP_SKIP_FILE = () => path.join(app.getPath('userData'), 'msp-skip.json');
-const MSP_ACCESS_TTL = 15 * 60;
-
-function loadMspSession() {
-  try {
-    const s = JSON.parse(fs.readFileSync(MSP_SESSION_FILE(), 'utf8'));
-    if (!s || !s.refresh || !s.server) return null;
-    return s;
-  } catch { return null; }
-}
-function saveMspSession(sess) {
-  try { fs.writeFileSync(MSP_SESSION_FILE(), JSON.stringify(sess, null, 2), 'utf8'); } catch (e) { console.warn('[msp-session] 保存失败:', e.message); }
-}
-function clearMspSession() {
-  try { fs.unlinkSync(MSP_SESSION_FILE()); } catch {}
-}
-function mspServerUrl(server) {
-  return 'http://' + String(server || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
-}
-function jwtExp(tok) {
-  try {
-    const p = JSON.parse(Buffer.from(String(tok).split('.')[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-    return p.exp || 0;
-  } catch { return 0; }
-}
-async function mspApi(server, pathname, body, token) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = 'Bearer ' + token;
-  const resp = await axios.post(mspServerUrl(server) + pathname, body || {}, { headers, timeout: 12000 });
-  return resp.data;
-}
-// 用 refresh_token 换新会话；失败返回 null（调用方决定是否要求重新登录）
-async function mspTryRefresh(sess) {
-  try {
-    const d = await mspApi(sess.server, '/api/v1/auth/refresh', { refresh_token: sess.refresh });
-    if (!d.access_token) return null;
-    sess.access = d.access_token;
-    sess.accessExp = jwtExp(d.access_token) || Math.floor(Date.now() / 1000) + MSP_ACCESS_TTL;
-    if (d.refresh_token) { sess.refresh = d.refresh_token; sess.refreshExp = jwtExp(d.refresh_token) || sess.refreshExp; }
-    saveMspSession(sess);
-    return sess;
-  } catch { return null; }
-}
-// 服务端登录（passwordCheck / verify）成功后保存会话
-function mspStoreTokens(server, d, account, autoLogin) {
-  const sess = {
-    server: String(server || '').trim(),
-    account: (d.user && d.user.account) || account,
-    access: d.access_token, refresh: d.refresh_token || '',
-    accessExp: jwtExp(d.access_token) || 0,
-    refreshExp: jwtExp(d.refresh_token || '') || 0,
-    auto: !!autoLogin,
-  };
-  if (!sess.auto) {
-    // 未勾选自动登录：仅本次运行保存在内存，不落盘
-    global.__mspSessionMemory = sess;
-    return sess;
-  }
-  saveMspSession(sess);
-  return sess;
-}
-function getActiveMspSession() {
-  return loadMspSession() || global.__mspSessionMemory || null;
-}
-// 启动时自动登录：有勾选自动登录的会话且 refresh 可用 → 直接进主窗口
-async function mspAutoLogin() {
-  // 用户选择过「跳过登录，本地使用」：不再弹登录窗，直开主窗口
-  if (fs.existsSync(MSP_SKIP_FILE())) return true;
-  const sess = loadMspSession();
-  if (!sess || !sess.auto) return false;
-  const now = Math.floor(Date.now() / 1000);
-  if (sess.refreshExp && sess.refreshExp < now) { clearMspSession(); return false; }
-  if (!sess.accessExp || sess.accessExp < now + 10) {
-    const ok = await mspTryRefresh(sess);
-    if (!ok) { clearMspSession(); return false; }
-  }
-  global.__mspSessionMemory = sess;
-  return true;
-}
-function createMspLoginWindow() {
-  mspLoginWin = new BrowserWindow({
-    width: 460, height: 700, minWidth: 400, minHeight: 620,
-    title: '登录 · MSP Music',
-    frame: false, backgroundColor: '#f4f4f5', show: false,
-    autoHideMenuBar: true,
-    icon: path.join(__dirname, 'default_cover.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'msp-login-preload.js'),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
-  });
-  mspLoginWin.setMenu(null);
-  mspLoginWin.loadFile('msp-login.html');
-  mspLoginWin.once('ready-to-show', () => mspLoginWin.show());
-  mspLoginWin.on('closed', () => { mspLoginWin = null; });
-}
-/** 打开 MSP 登录窗口（托盘/设置页共用）：清「跳过」标记，聚焦或新建登录窗口 */
-function openMspLoginWindow() {
-  try { fs.unlinkSync(MSP_SKIP_FILE()); } catch {}
-  if (mspLoginWin && !mspLoginWin.isDestroyed()) { mspLoginWin.show(); mspLoginWin.focus(); }
-  else createMspLoginWindow();
-}
-function registerMspLoginIpc() {
-  ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
-  // 在文件管理器中显示文件
-  ipcMain.handle('reveal-path', (_e, p) => { try { shell.showItemInFolder(String(p || '')); return { ok: true }; } catch { return { ok: false }; } });
-  // 渲染层引擎调试日志 → 落盘
-  ipcMain.on('engine:debug', (_e, msg) => engineDebugLog('[renderer] ' + msg));
-  // 从设置页打开登录窗口（清「跳过」标记）
-  ipcMain.handle('msp-open-login', () => { openMspLoginWindow(); return { ok: true }; });
-  // 设置页读取当前 MSP 会话
-  ipcMain.handle('msp-session-info', () => {
-    const s = getActiveMspSession();
-    return s ? { hasSession: true, account: s.account || '', server: s.server || '' } : { hasSession: false };
-  });
-  // 通用 MSP API 代理：自动带 access token，401 自动刷新重试一次
-  ipcMain.handle('msp-request', async (_e, req) => {
-    try {
-      let sess = loadMspSession();
-      if (!sess && global.__mspSessionMemory) sess = global.__mspSessionMemory;
-      if (!sess || !sess.server || !sess.access) return { status: 0, error: '未登录 MSP 服务器' };
-      if (sess.accessExp && sess.accessExp < Math.floor(Date.now() / 1000) + 30 && sess.refresh) {
-        sess = (await mspTryRefresh(sess)) || sess;
-      }
-      const doReq = () => axios({
-        url: mspServerUrl(sess.server) + String((req && req.path) || ''),
-        method: (req && req.method) || 'GET',
-        headers: { Accept: 'application/json', Authorization: 'Bearer ' + sess.access },
-        data: req && req.body,
-        responseType: (req && req.responseType) || 'json',
-        timeout: 15000,
-        validateStatus: () => true,
-      });
-      let resp = await doReq();
-      if (resp.status === 401 && sess.refresh) {
-        sess = (await mspTryRefresh(sess)) || sess;
-        resp = await doReq();
-      }
-      return { status: resp.status, data: resp.data };
-    } catch (e) {
-      return { status: 0, error: e.message };
-    }
-  });
-  // 跳过登录（本地模式）：记录标记，直接进主窗口；托盘菜单「MSP 服务器登录」可随时回来
-  ipcMain.handle('msp-login:skip', () => {
-    try { fs.writeFileSync(MSP_SKIP_FILE(), JSON.stringify({ skippedAt: new Date().toISOString() }), 'utf8'); } catch {}
-    if (mspLoginWin && !mspLoginWin.isDestroyed()) mspLoginWin.close();
-    mspLoginWin = null;
-    if (!mainWindow) createWindow();
-    return { ok: true };
-  });
-  ipcMain.handle('msp-login:password', async (_e, { server, account, password, autoLogin }) => {
-    try {
-      const d = await mspApi(server, '/api/v1/auth/login', { account, password, device: 'desktop-app' });
-      // 密码校验成功：暂存 tokens（sendDisabled / 未绑邮箱时直接使用）
-      global.__mspPendingTokens = { server, tokens: d, account, autoLogin: !!autoLogin };
-      // 查账号邮箱绑定状态：未绑定邮箱的账号无法走邮箱验证码 → 跳过 OTP 直接登录
-      let sendDisabled = false, skipReason = '';
-      try {
-        const me = await axios.get(mspServerUrl(server) + '/api/v1/me', {
-          headers: { Authorization: 'Bearer ' + d.access_token }, timeout: 10000 });
-        if (!me.data || !me.data.email || !me.data.email_verified) {
-          sendDisabled = true;
-          skipReason = me.data && me.data.email ? '邮箱未验证' : '账号未绑定邮箱';
-        }
-      } catch { /* /me 拉取失败不影响主流程 */ }
-      if (!sendDisabled) {
-        // 再探测服务端 SMTP 是否启用
-        try {
-          await mspApi(server, '/api/v1/auth/email/send', { email: account, purpose: 'login' });
-        } catch (err) {
-          const data = err && err.response && err.response.data;
-          const code = String(data && data.error && data.error.code || '');
-          if (code === 'E_MAIL_DISABLED') { sendDisabled = true; skipReason = '服务端未启用邮箱验证码'; }
-        }
-      }
-      return { ok: true, sendDisabled, skipReason };
-    } catch (err) {
-      const data = err && err.response && err.response.data;
-      return { ok: false, message: (data && data.error && data.error.message) || '无法连接服务器' };
-    }
-  });
-  ipcMain.handle('msp-login:sendcode', async (_e, { server, email }) => {
-    try {
-      const d = await mspApi(server, '/api/v1/auth/email/send', { email, purpose: 'login' });
-      return { ok: true, expiresIn: d.expiresIn };
-    } catch (err) {
-      const data = err && err.response && err.response.data;
-      const code = String(data && data.error && data.error.code || '');
-      if (code === 'E_MAIL_DISABLED') return { ok: true, skipped: true };
-      return { ok: false, skipped: false, message: (data && data.error && data.error.message) || '验证码发送失败' };
-    }
-  });
-  ipcMain.handle('msp-login:verify', async (_e, { server, email, code, autoLogin }) => {
-    try {
-      const d = await mspApi(server, '/api/v1/auth/login/email', { email, code, device: 'desktop-app' });
-      mspStoreTokens(server, d, email, autoLogin);
-      global.__mspPendingTokens = null;
-      return { ok: true, user: d.user };
-    } catch (err) {
-      const data = err && err.response && err.response.data;
-      return { ok: false, message: (data && data.error && data.error.message) || '验证码错误' };
-    }
-  });
-  ipcMain.handle('msp-login:finish', () => {
-    // sendDisabled（无邮箱验证码）路径：用 passwordCheck 暂存的 tokens 完成会话
-    const pending = global.__mspPendingTokens;
-    if (pending && (!getActiveMspSession())) {
-      mspStoreTokens(pending.server, pending.tokens, pending.account, true);
-      global.__mspPendingTokens = null;
-    }
-    if (mspLoginWin && !mspLoginWin.isDestroyed()) mspLoginWin.close();
-    try { fs.unlinkSync(MSP_SKIP_FILE()); } catch {} // 真实登录成功后清除「跳过」标记
-    if (!mainWindow) createWindow(); else {
-      mainWindow.show();
-      try { mainWindow.webContents.send('msp-session-changed'); } catch {}
-    }
-    return { ok: true };
-  });
-  ipcMain.handle('msp-get-token', () => {
-    const s = getActiveMspSession();
-    if (!s) return null;
-    const now = Math.floor(Date.now() / 1000);
-    if (s.accessExp && s.accessExp < now + 30 && s.refresh) {
-      mspTryRefresh(s); // 异步续期，本次先用旧 token
-    }
-    return { access: s.access, server: s.server, account: s.account };
-  });
-  ipcMain.handle('msp-logout', async () => {
-    const s = getActiveMspSession();
-    if (s && s.access) {
-      try { await mspApi(s.server, '/api/v1/auth/logout', {}, s.access); } catch {}
-    }
-    clearMspSession(); global.__mspSessionMemory = null;
-    global.__mspPendingTokens = null;
-    return { ok: true };
-  });
-}
-registerMspLoginIpc();
-
-// 恢复用户上次选择的音频引擎（重启后保持 自研 Rust / mpv 选择）
-app.whenReady().then(() => {
-  try {
-    const k = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), 'utf8'));
-    if (k && k.kind) { setEngineKind(k.kind); console.log('[engine] 恢复引擎类型:', k.kind); }
-  } catch { /* 首次运行无记录 */ }
-});
 
 // 元数据请求队列（串行处理，防止并发限流）
 const metaQueue = [];
@@ -1394,19 +1128,7 @@ const MusicMetaFetcher = {
     }
     if (!lyrics && (local.artist || local.title)) {
       await sleep(API_DELAY_MS);
-      // 插件优先：LRCLIB 歌词由 com.msp.lrclib 隔离插件提供，失败回退内置实现
-      try {
-        const r = await pluginHost.call('com.msp.lrclib', 'lyrics.resolve', {
-          title: displayTitle || local.title,
-          artist: (corrected && corrected.artist) || local.artist,
-        });
-        if (r && r.ok && r.value && r.value.syncedLyrics) {
-          lyrics = { ...r.value, source: 'lrclib-plugin' };
-        }
-      } catch (e) {
-        console.warn('[plugin] LRCLIB 歌词不可用，使用内置实现:', e.message);
-      }
-      if (!lyrics) lyrics = await this.searchLRCLib(local.artist, local.title);
+      lyrics = await this.searchLRCLib(local.artist, local.title);
       if (lyrics) {
         // LRCLIB 多为繁体，转换为简体
         lyrics.syncedLyrics = lrcToSimplified(lyrics.syncedLyrics);
@@ -3595,8 +3317,8 @@ function scheduleSaveShard(shardId) {
 app.on('before-quit', () => {
   isQuiting = true; // 确保托盘模式下 quit 不被 close 拦截
   try { libraryDb.close(); } catch (err) { console.warn(`[db] 关闭失败: ${err.message}`); }
-  mpvEngine.quit();    // 关停 mpv 引擎，释放独占设备
-  nativeEngine.quit(); // 关停自研 Rust 引擎（未启动也是空操作）
+  mpvEngine.quit();  // 关停 mpv 引擎，释放独占设备
+  try { nativeEngine.quit(); } catch { /* 未启动时为空操作 */ }
   hwVolume.stop();   // 关闭硬件音量控制进程
   for (const [shardId, shard] of metaShards) {
     if (!shard.dirty) continue;
@@ -3711,6 +3433,8 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       webSecurity: true,
+      // 主界面隐藏到托盘时仍需持续向迷你播放器同步播放进度
+      backgroundThrottling: false,
     },
   });
 
@@ -3791,6 +3515,268 @@ function createWindow() {
 }
 
 // ============================================================
+// 桌面歌词（置顶透明歌词窗口）
+// ============================================================
+let lyricWindow = null;
+let lastLyricPayload = null;
+let lyricBoundsTimer = null;
+let lyricFixedWidth = 900;
+let lyricFixedHeight = 200;
+
+function lyricBoundsPath() {
+  return path.join(app.getPath('userData'), 'desktop-lyric-bounds.json');
+}
+
+function readLyricBounds() {
+  try {
+    const p = lyricBoundsPath();
+    if (fs.existsSync(p)) {
+      const b = JSON.parse(fs.readFileSync(p, 'utf8'));
+      // 只恢复位置；尺寸固定，避免历史异常尺寸把窗口撑出屏幕
+      if (b && Number.isFinite(b.x) && Number.isFinite(b.y)) return { x: b.x, y: b.y };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function saveLyricBounds() {
+  if (!lyricWindow || lyricWindow.isDestroyed()) return;
+  try {
+    fs.writeFileSync(lyricBoundsPath(), JSON.stringify(lyricWindow.getBounds()));
+  } catch { /* ignore */ }
+}
+
+function isLyricWindowOpen() {
+  return !!lyricWindow && !lyricWindow.isDestroyed();
+}
+
+function broadcastLyricState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop-lyric:state', isLyricWindowOpen());
+  }
+}
+
+function createLyricWindow() {
+  if (isLyricWindowOpen()) return lyricWindow;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(900, Math.max(600, wa.width - 120));
+  const height = 200;
+  let x = wa.x + Math.round((wa.width - width) / 2);
+  let y = wa.y + wa.height - height - 72;
+  const saved = readLyricBounds();
+  if (saved) {
+    // 上次位置若已基本移出屏幕（例如旧版本拖动异常），回到默认位置
+    const onScreen = saved.x + width > wa.x + 80 &&
+      saved.x < wa.x + wa.width - 80 &&
+      saved.y + height > wa.y + 40 &&
+      saved.y < wa.y + wa.height - 40;
+    if (onScreen) {
+      x = Math.min(Math.max(saved.x, wa.x), wa.x + wa.width - width);
+      y = Math.min(Math.max(saved.y, wa.y), wa.y + wa.height - height);
+    }
+  }
+  lyricFixedWidth = width;
+  lyricFixedHeight = height;
+  const bounds = { x, y, width, height };
+  lyricWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    roundedCorners: false,
+    thickFrame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    title: '桌面歌词',
+    webPreferences: {
+      preload: path.join(__dirname, 'lyrics-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  lyricWindow.setMenu(null);
+  lyricWindow.setHasShadow(false);
+  lyricWindow.setBackgroundColor('#00000000');
+  lyricWindow.setAlwaysOnTop(true, 'screen-saver');
+  try { lyricWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+  lyricWindow.loadFile('lyrics.html');
+  lyricWindow.once('ready-to-show', () => {
+    if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.showInactive();
+  });
+  lyricWindow.webContents.on('did-finish-load', () => {
+    if (isLyricWindowOpen() && lastLyricPayload) {
+      lyricWindow.webContents.send('desktop-lyric:data', lastLyricPayload);
+    }
+  });
+  lyricWindow.on('moved', () => {
+    clearTimeout(lyricBoundsTimer);
+    lyricBoundsTimer = setTimeout(saveLyricBounds, 400);
+  });
+  lyricWindow.on('close', () => saveLyricBounds());
+  lyricWindow.on('closed', () => {
+    lyricWindow = null;
+    broadcastLyricState();
+  });
+  broadcastLyricState();
+  return lyricWindow;
+}
+
+ipcMain.handle('desktop-lyric:toggle', () => {
+  if (isLyricWindowOpen()) {
+    lyricWindow.close();
+    return { open: false };
+  }
+  createLyricWindow();
+  return { open: true };
+});
+
+ipcMain.handle('desktop-lyric:is-open', () => isLyricWindowOpen());
+
+ipcMain.on('desktop-lyric:update', (_e, data) => {
+  lastLyricPayload = data || null;
+  if (isLyricWindowOpen()) {
+    lyricWindow.webContents.send('desktop-lyric:data', lastLyricPayload);
+  }
+});
+
+ipcMain.on('desktop-lyric:close', () => {
+  if (isLyricWindowOpen()) lyricWindow.close();
+});
+
+// 桌面歌词拖动：渲染进程根据指针的屏幕坐标计算目标位置，主进程按固定宽高移动。
+// 不使用“轮询光标 + 相对移动”，避免窗口移动反过来影响光标坐标导致漂移；
+// 同时始终显式带上固定宽高，防止透明无边框窗口在 Windows 上累积尺寸偏差。
+ipcMain.on('desktop-lyric:drag-move', (_e, x, y) => {
+  if (!isLyricWindowOpen() || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const nx = Math.min(Math.max(x, wa.x - lyricFixedWidth + 100), wa.x + wa.width - 100);
+  const ny = Math.min(Math.max(y, wa.y), wa.y + wa.height - 40);
+  lyricWindow.setBounds({
+    x: Math.round(nx),
+    y: Math.round(ny),
+    width: lyricFixedWidth,
+    height: lyricFixedHeight,
+  });
+});
+
+// ============================================================
+// 迷你播放器（主界面隐藏到托盘时使用）
+// ============================================================
+let miniWindow = null;
+let miniPayload = null;
+let miniPinned = false;
+
+function createMiniWindow() {
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.show();
+    miniWindow.focus();
+    return miniWindow;
+  }
+  const wa = screen.getPrimaryDisplay().workArea;
+  const width = 340;
+  const height = 118;
+  miniWindow = new BrowserWindow({
+    width,
+    height,
+    x: wa.x + wa.width - width - 24,
+    y: wa.y + wa.height - height - 24,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: '迷你播放器',
+    backgroundColor: '#1B1A18',
+    webPreferences: {
+      preload: path.join(__dirname, 'mini-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  miniWindow.setMenu(null);
+  miniWindow.setAlwaysOnTop(!!miniPinned);
+  miniWindow.loadFile('mini.html');
+  miniWindow.once('ready-to-show', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.show();
+  });
+  miniWindow.webContents.on('did-finish-load', () => {
+    if (miniWindow && !miniWindow.isDestroyed() && miniPayload) {
+      miniWindow.webContents.send('mini-player:data', miniPayload);
+    }
+  });
+  miniWindow.webContents.on('did-fail-load', () => {
+    // 加载失败时关闭迷你窗口，触发主界面恢复，避免两个窗口都不可见
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+  });
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+    if (!isQuiting) showMainWindow();
+  });
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  return miniWindow;
+}
+
+ipcMain.handle('mini-player:open', () => {
+  try {
+    createMiniWindow();
+    return { open: true };
+  } catch (e) {
+    console.warn('[mini] 打开失败:', e.message);
+    showMainWindow();
+    return { open: false };
+  }
+});
+
+ipcMain.on('mini-player:close', () => {
+  if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+});
+
+ipcMain.on('mini-player:update', (_e, data) => {
+  miniPayload = data || null;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('mini-player:data', miniPayload);
+  }
+});
+
+ipcMain.on('mini-player:command', (_e, cmd) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mini-player:command', cmd);
+  }
+});
+
+ipcMain.on('mini-player:seek', (_e, ratio) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mini-player:seek', ratio);
+  }
+});
+
+// 迷你播放器置顶开关
+ipcMain.handle('mini-player:get-pinned', () => !!miniPinned);
+ipcMain.on('mini-player:set-pinned', (_e, pinned) => {
+  miniPinned = !!pinned;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.setAlwaysOnTop(miniPinned);
+  }
+});
+
+// 桌面歌词工具栏的播放控制命令，转发给主窗口渲染进程执行
+ipcMain.on('desktop-lyric:command', (_e, cmd) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop-lyric:command', cmd);
+  }
+});
+
+// ============================================================
 // 系统托盘（关闭后可最小化到托盘，音乐继续播放）
 // ============================================================
 function trayPrefsPath() {
@@ -3808,6 +3794,11 @@ function saveTrayPrefs() {
 
 function showMainWindow() {
   if (!mainWindow) return;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    const w = miniWindow;
+    miniWindow = null;
+    w.close();
+  }
   if (!mainWindow.isVisible()) mainWindow.show();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
@@ -3821,11 +3812,14 @@ function createTray() {
   } catch (e) {
     iconImg = nativeImage.createEmpty();
   }
-  tray = new Tray(iconImg);
-  tray.setToolTip('MSP Music-Beta');
+  try {
+    tray = new Tray(iconImg);
+  } catch (e) {
+    console.warn('[tray] 系统托盘不可用:', e.message);
+    return;
+  }  tray.setToolTip('MSP Music-Beta');
   const contextMenu = Menu.buildFromTemplate([
     { label: '显示主界面', click: () => showMainWindow() },
-    { label: 'MSP 服务器登录', click: () => openMspLoginWindow() },
     { type: 'separator' },
     {
       label: '退出 MSP Music-Beta',
@@ -3975,22 +3969,8 @@ ipcMain.handle('open-config-file', async () => {
 // IPC 处理
 // ============================================================
 
-/** 扫描并推送进度（preload 的 onScanProgress 之前没有发送方，进度条永远不动） */
-function scanWithProgress(sender, dirPath) {
-  return scanAudioFiles(dirPath, (count) => {
-    if (sender && !sender.isDestroyed()) {
-      sender.send('scan-progress', { phase: 'scanning', current: count, total: 0, text: `已发现 ${count} 个音频文件…` });
-    }
-  });
-}
-function notifyScanDone(sender, count) {
-  if (sender && !sender.isDestroyed()) {
-    sender.send('scan-progress', { phase: 'done', current: count, total: count });
-  }
-}
-
 /** 选择文件夹 → 扫描音频文件 → 返回文件列表 */
-ipcMain.handle('select-folder', async (event) => {
+ipcMain.handle('select-folder', async () => {
   console.log('[IPC] 开始选择文件夹');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
@@ -4002,8 +3982,7 @@ ipcMain.handle('select-folder', async (event) => {
   }
   const dirPath = result.filePaths[0];
   console.log(`[IPC] 扫描目录: ${dirPath}`);
-  const files = await scanWithProgress(event.sender, dirPath);
-  notifyScanDone(event.sender, files.length);
+  const files = await scanAudioFiles(dirPath);
   console.log(`[IPC] 扫描到 ${files.length} 个曲目（含 CUE 分轨）`);
   // 返回基础信息，普通曲目元数据后续逐个请求；CUE 虚拟轨已自带标题/艺术家/专辑
   return { canceled: false, dirPath, files };
@@ -4016,8 +3995,7 @@ ipcMain.handle('scan-folder', async (event, dirPath) => {
   }
   try {
     console.log(`[IPC] 重新扫描目录: ${dirPath}`);
-    const files = await scanWithProgress(event.sender, dirPath);
-    notifyScanDone(event.sender, files.length);
+    const files = await scanAudioFiles(dirPath);
     console.log(`[IPC] 扫描到 ${files.length} 个曲目（含 CUE 分轨）`);
     // 大规模曲库：在返回前通知前端，便于显示进度提示
     if (files.length > 500 && event.sender && !event.sender.isDestroyed()) {
@@ -4036,219 +4014,119 @@ ipcMain.on('request-song-info', (event, filePath) => {
   enqueueMetaRequest(filePath, event.sender);
 });
 
-// 版本号唯一来源：package.json → app.getVersion() → 渲染层 data-app-version 节点
-ipcMain.handle('app:version', () => app.getVersion());
+// ───────────────────────── 局域网互通 ─────────────────────────
 
-/** U2/U3：安装器写入 phase=staged 后，由应用退出时调 updater.exe 做原子替换 */
-function pendingUpdatePath(installDir) {
-  return path.join(installDir, '.msp-update', 'pending', 'install-manifest.json');
+function lanConfigPath() {
+  return path.join(app.getPath('userData'), 'lan-config.json');
 }
-async function maybeApplyPendingUpdate() {
-  try {
-    const installDir = path.dirname(app.getAppPath());
-    const state = updateState.read(installDir);
-    if (!state || state.phase !== 'staged') return false;
-    if (!fs.existsSync(pendingUpdatePath(installDir))) {
-      updateState.setPhase(installDir, 'done');
-      return false;
-    }
-    const incoming = JSON.parse(fs.readFileSync(pendingUpdatePath(installDir), 'utf8'));
-    const decision = updateState.decide(state.version, incoming.version, incoming);
-    if (decision.action === 'reject' || decision.action === 'confirm') {
-      updateState.setPhase(installDir, 'done');
-      return false;
-    }
-    const updater = path.join(installDir, 'updater', 'swap.exe');
-    if (!fs.existsSync(updater)) return false;
-    updateState.setPhase(installDir, 'closing', { version: incoming.version });
-    // 退出后启动独立替换进程：主进程不再占用自己的 exe
-    setTimeout(() => {
-      try { spawn(updater, ['--swap', installDir], { detached: true, stdio: 'ignore' }).unref(); }
-      catch (e) { console.warn('[updater] 启动失败:', e.message); }
-    }, 300);
-    setTimeout(() => app.quit(), 500);
-    return true;
-  } catch (e) {
-    console.warn('[updater] 检测失败:', e.message);
-    return false;
+function lanPairedPath() {
+  return path.join(app.getPath('userData'), 'lan-paired.json');
+}
+function lanServerHooks() {
+  return {
+    // 按需读内嵌封面（返回 {format, dataBase64}）
+    readCover: async (filePath) => {
+      const dataUrl = await MusicMetaFetcher.readCover(filePath);
+      if (!dataUrl) return null;
+      const m = /^data:([^;,]+);base64,(.*)$/s.exec(dataUrl);
+      return m ? { format: m[1], dataBase64: m[2] } : null;
+    },
+    // 侧车歌词（带时间轴原文）
+    readLrc: (filePath) => {
+      const lrc = MusicMetaFetcher.readLocalLRC(filePath);
+      return lrc ? lrc.syncedLyrics : null;
+    },
+  };
+}
+/** 启动参数（带持久化配对码与已配对设备表）；首次启动生成的 pin 回写配置 */
+async function startLanWithConfig(cfg) {
+  const r = await lanServer.start({
+    name: cfg.name || undefined,
+    pin: cfg.pin || undefined,
+    pairedFile: lanPairedPath(),
+    hooks: lanServerHooks(),
+  });
+  if (r.pin && r.pin !== cfg.pin) {
+    cfg.pin = r.pin;
+    writeLanConfig(cfg);
   }
+  return r;
 }
-ipcMain.handle('update:status', () => {
+function readLanConfig() {
   try {
-    const installDir = path.dirname(app.getAppPath());
-    return updateState.read(installDir) || { version: app.getVersion(), phase: 'done' };
-  } catch { return { version: app.getVersion(), phase: 'done' }; }
-});
-ipcMain.handle('update:install', async (_e, file) => {
+    return JSON.parse(fs.readFileSync(lanConfigPath(), 'utf-8'));
+  } catch (e) { return { enabled: false, name: '' }; }
+}
+function writeLanConfig(cfg) {
+  try { fs.writeFileSync(lanConfigPath(), JSON.stringify(cfg, null, 2), 'utf-8'); }
+  catch (e) { console.warn('[LAN] 配置写入失败:', e.message); }
+}
+
+ipcMain.handle('lan:get-status', () => lanServer.getStatus(readLanConfig()));
+
+/** 开关局域网服务：{ enabled:boolean, name?:string } */
+ipcMain.handle('lan:set', async (_event, opts) => {
+  const cfg = readLanConfig();
+  if (typeof opts.name === 'string') cfg.name = opts.name.trim().slice(0, 40);
+  if (typeof opts.enabled === 'boolean') cfg.enabled = opts.enabled;
+  writeLanConfig(cfg);
   try {
-    const pluginPackage = require('./plugin-package');
-    const buf = fs.readFileSync(file);
-    const entries = pluginPackage.readZipEntries(buf);
-    const m = entries.get('install-manifest.json');
-    if (!m) return { ok: false, error: '安装包缺少 install-manifest.json' };
-    const manifest = JSON.parse(m.toString('utf8'));
-    const installDir = path.dirname(app.getAppPath());
-    const current = updateState.read(installDir);
-    const decision = updateState.decide(current && current.version, manifest.version, manifest);
-    if (decision.action === 'reject') return { ok: false, error: decision.reason };
-    const pending = path.join(installDir, '.msp-update', 'pending');
-    fs.mkdirSync(pending, { recursive: true });
-    for (const [name, data] of entries) {
-      if (name.endsWith('/')) continue;
-      const rel = path.normalize(name).replace(/^(\.\.[/\\])+/, '');
-      const dest = path.join(pending, rel);
-      if (!dest.startsWith(path.resolve(pending) + path.sep)) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, data);
+    if (cfg.enabled && !lanServer.isRunning()) {
+      const r = await startLanWithConfig(cfg);
+      return { ok: true, ...r };
     }
-    updateState.setPhase(installDir, 'staged', { version: manifest.version });
-    return { ok: true, version: manifest.version };
-  } catch (e) { return { ok: false, error: e.message }; }
-});
-
-// ───────────────────────── 独立服务器连接 ─────────────────────────
-
-function serverProfilePath() {
-  return path.join(app.getPath('userData'), 'server-profile.json');
-}
-function serverSessionPath() {
-  return path.join(app.getPath('userData'), 'server-session.json');
-}
-function readServerProfile() {
-  try {
-    return { mode: 'local', address: '', account: '', ...JSON.parse(fs.readFileSync(serverProfilePath(), 'utf-8')) };
-  } catch (e) { return { mode: 'local', address: '', account: '' }; }
-}
-function writeServerProfile(profile) {
-  try { fs.writeFileSync(serverProfilePath(), JSON.stringify(profile, null, 2), 'utf-8'); }
-  catch (e) { console.warn('[server] 档案写入失败:', e.message); }
-}
-function readServerSession() {
-  try { return JSON.parse(fs.readFileSync(serverSessionPath(), 'utf-8')); }
-  catch (e) { return null; }
-}
-function writeServerSession(session) {
-  try {
-    fs.writeFileSync(serverSessionPath(), JSON.stringify(session), { mode: 0o600 });
-  } catch (e) { console.warn('[server] 会话写入失败:', e.message); }
-}
-function normalizeServerAddress(input) {
-  let s = String(input || '').trim().replace(/\/+$/, '');
-  if (!s) throw new Error('请输入服务器地址');
-  if (!/^https?:\/\//i.test(s)) {
-    const host = s.split(/[:/]/)[0];
-    s = (/^(localhost|127\.0\.0\.1)$/i.test(host) ? 'http://' : 'https://') + s;
-  }
-  return s;
-}
-
-/** S4 TOFU：首次连接记住服务器指纹，之后变更即拒绝（防止中间人替换证书/密钥） */
-async function verifyServerFingerprint(base, session) {
-  try {
-    const resp = await axios({
-      url: base + '/api/v1/fingerprint',
-      method: 'GET',
-      headers: session && session.access_token ? { Authorization: 'Bearer ' + session.access_token } : {},
-      timeout: 8000,
-      validateStatus: () => true,
-    });
-    if (resp.status !== 200 || !resp.data || !resp.data.fingerprint) return { ok: true, skipped: true };
-    const fp = String(resp.data.fingerprint);
-    const profile = readServerProfile();
-    if (profile.fingerprint && profile.fingerprint !== fp) {
-      return { ok: false, error: '服务器指纹已变更，请确认是否连接到了正确的服务器' };
-    }
-    if (!profile.fingerprint) {
-      profile.fingerprint = fp;
-      profile.fingerprintAt = Date.now();
-      writeServerProfile(profile);
-    }
-    return { ok: true, fingerprint: fp };
-  } catch (e) {
-    return { ok: true, skipped: true }; // 旧服务器没有该接口时不影响登录
-  }
-}
-
-ipcMain.handle('server:get-profile', () => readServerProfile());
-ipcMain.handle('server:set-mode', (_e, mode) => {
-  const p = readServerProfile();
-  p.mode = mode === 'server' ? 'server' : 'local';
-  writeServerProfile(p);
-  return p;
-});
-
-ipcMain.handle('server:login', async (_e, opts) => {
-  try {
-    const base = normalizeServerAddress(opts && opts.address);
-    const resp = await axios({
-      url: base + '/api/v1/auth/login',
-      method: 'POST',
-      data: {
-        account: String((opts && opts.account) || '').trim(),
-        password: String((opts && opts.password) || ''),
-        device: String((opts && opts.device) || 'desktop'),
-      },
-      timeout: 10000,
-      validateStatus: () => true,
-    });
-    if (resp.status !== 200) {
-      return { ok: false, error: (resp.data && resp.data.error && resp.data.error.message) || '登录失败' };
-    }
-    const session = { address: base, ...resp.data };
-    writeServerSession(session);
-    const fp = await verifyServerFingerprint(base, session);
-    if (!fp.ok) return { ok: false, error: fp.error };
-    const profile = { ...readServerProfile(), mode: 'server', address: base, account: String((opts && opts.account) || '').trim() };
-    writeServerProfile(profile);
-    return { ok: true, profile, user: resp.data.user };
+    if (!cfg.enabled && lanServer.isRunning()) lanServer.stop();
+    if (cfg.enabled && cfg.name) lanServer.setName(cfg.name);
+    return { ok: true, ...lanServer.getStatus(cfg) };
   } catch (e) {
     return { ok: false, error: e.message };
   }
 });
 
-ipcMain.handle('server:logout', () => {
-  try { fs.unlinkSync(serverSessionPath()); } catch (e) {}
-  const p = readServerProfile();
-  p.mode = 'local';
-  writeServerProfile(p);
-  return { ok: true };
+/** 更换配对码（不影响已配对设备） */
+ipcMain.handle('lan:regen-pin', () => {
+  const pin = lanServer.regenPin();
+  if (pin) {
+    const cfg = readLanConfig();
+    cfg.pin = pin;
+    writeLanConfig(cfg);
+  }
+  return pin;
 });
 
-/** { method, path, body, auth } → { status, data, error } */
-ipcMain.handle('server:request', async (_e, req) => {
+/** 解除已配对设备（id 为 token 前 8 位） */
+ipcMain.handle('lan:unpair', (_e, id) => lanServer.unpair(String(id || '')));
+
+/** 附近的手机共享端（需本机共享已开启，UDP 发现套接字才在监听） */
+ipcMain.handle('lan:get-peers', () => lanServer.getPeers());
+
+/**
+ * 代渲染端请求手机共享端（规避渲染端 CSP/CORS；音频流与封面仍由标签直连）
+ * {base, method?, path, body?, token?} → {status, data}
+ */
+ipcMain.handle('lan:peer-request', async (_e, req) => {
   try {
-    const session = readServerSession();
-    if (!session || !session.address) return { status: 0, error: '尚未连接服务器' };
+    if (!req || !req.base || !req.path) return { status: 0, error: 'bad args' };
+    const url = req.base.replace(/\/+$/, '') + req.path;
     const headers = { Accept: 'application/json, text/plain, */*' };
-    if (req.auth !== false && session.access_token) headers.Authorization = 'Bearer ' + session.access_token;
-    const doRequest = () => axios({
-      url: session.address + String(req.path || ''),
+    if (req.token) headers['X-MSP-Token'] = req.token;
+    const resp = await axios({
+      url,
       method: req.method || 'GET',
       headers,
-      data: req.body,
-      timeout: 15000,
+      data: req.body || undefined,
+      timeout: 8000,
       validateStatus: () => true,
     });
-    let resp = await doRequest();
-    if (resp.status === 401 && req.auth !== false && session.refresh_token) {
-      const refresh = await axios({
-        url: session.address + '/api/v1/auth/refresh',
-        method: 'POST',
-        data: { refresh_token: session.refresh_token },
-        timeout: 10000,
-        validateStatus: () => true,
-      });
-      if (refresh.status === 200) {
-        Object.assign(session, refresh.data);
-        writeServerSession(session);
-        headers.Authorization = 'Bearer ' + session.access_token;
-        resp = await doRequest();
-      }
-    }
     return { status: resp.status, data: resp.data };
   } catch (e) {
     return { status: 0, error: e.message };
   }
+});
+
+/** 渲染端全量同步本地曲库（仅物理文件，CUE 虚拟轨请过滤） */
+ipcMain.on('lan:sync-library', (_event, tracks) => {
+  if (lanServer.isRunning()) lanServer.setLibrary(tracks);
 });
 
 /** 获取文件夹内音频文件预览（用于侧边栏显示）
@@ -4285,6 +4163,7 @@ function engineBroadcast(payload) {
     mainWindow.webContents.send('engine:event', payload);
   }
 }
+/** 把引擎事件桥接到渲染进程（切换引擎后重新绑定） */
 function bindEngineEvents(engine) {
   engine.on('progress', (p) => engineBroadcast({ type: 'progress', ...p }));
   engine.on('params', (p) => engineBroadcast({ type: 'params', ...p }));
@@ -4292,11 +4171,18 @@ function bindEngineEvents(engine) {
   engine.on('start-file', () => engineBroadcast({ type: 'start-file' }));
   engine.on('track-change', (p) => engineBroadcast({ type: 'track-change', path: p && p.path }));
   engine.on('file-error', (msg) => engineBroadcast({ type: 'file-error', message: msg }));
-  engine.on('loaded', (p) => engineBroadcast({ type: 'loaded', path: p }));
-  engine.on('log', (line) => { console.log('[' + engineKind + ']', line); engineDebugLog('[' + engineKind + '] ' + line); });
+  engine.on('log', (line) => console.log(`[${engineKind}]`, line));
   engine.on('exit', () => engineBroadcast({ type: 'engine-exit' }));
 }
 bindEngineEvents(activeEngine);
+
+// 恢复上次选择的引擎（重启保持）
+app.whenReady().then(() => {
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), 'utf8'));
+    if (saved && saved.kind) setEngineKind(saved.kind);
+  } catch { /* 首次运行无记录 */ }
+});
 
 ipcMain.handle('engine:kind', () => engineKind);
 ipcMain.handle('engine:setKind', async (_e, kind) => {
@@ -4309,21 +4195,18 @@ ipcMain.handle('engine:status', () => {
 });
 ipcMain.handle('engine:devices', () => activeEngine.listDevices());
 ipcMain.handle('engine:play', async (_e, opts) => {
-  const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
-  engineDebugLog(`play: kind=${engineKind} exclusive=${exclusive} device=${device || 'auto'} file=${file}`);
   try {
+    const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
     if (device) await activeEngine.useDevice(device);
     if (typeof softvol === 'boolean') await activeEngine.start({ softvol });
     await activeEngine.load(file, { exclusive, start, end });
-    engineDebugLog('play ok');
     return { ok: true };
   } catch (err) {
     console.error('[engine:play]', err.message);
-    engineDebugLog('play FAILED: ' + err.message);
     return { ok: false, error: err.message };
   }
 });
-/** 把下一首本地曲目追加进 mpv 内部播放列表（真 Gapless 预载） */
+/** 把下一首本地曲目追加进引擎内部播放列表（mpv 支持真 Gapless 预载） */
 ipcMain.handle('engine:append', async (_e, opts) => {
   try {
     const { path: file, start, end } = opts || {};
@@ -4475,6 +4358,10 @@ const hwVolume = {
   startPromise: null,
   scriptPath: null,
   start() {
+    // 硬件音量基于 Windows Core Audio(IAudioEndpointVolume)，其他平台不可用
+    if (process.platform !== 'win32') {
+      return Promise.resolve({ ok: false, error: '当前系统不支持硬件音量控制（Windows 专属功能）' });
+    }
     if (this.ready) return Promise.resolve({ ok: true, volume: this.lastVolume, muted: !!this.lastMute });
     if (this.startPromise) return this.startPromise;
     this.startPromise = new Promise((resolve) => {
@@ -4557,6 +4444,220 @@ ipcMain.handle('netease-song-url', async (_e, id) => {
 ipcMain.handle('netease-lyric', async (_e, id) => {
   return await NeteaseAPI.getLyric(id);
 });
+// ── 歌手头像：从网易云歌手搜索抓取（服务器无照片时兜底）──
+/** 歌手名匹配打分：优先完全相同/包含关系，否则退回 Dice 相似度 */
+function artistNameScore(cand, term) {
+  const c = normalizeText(cand);
+  const t = normalizeText(term);
+  if (!c || !t) return 0;
+  if (c === t) return 1;
+  if (c.includes(t) || t.includes(c)) return 0.9;
+  return diceSimilarity(cand, term);
+}
+ipcMain.handle('artist-photo', async (_e, name) => {
+  const term = String(name || '').trim();
+  if (!term) return { status: 404 };
+  let url = '';
+  let source = '';
+  try {
+    const resp = await axios.get('https://music.163.com/api/search/get/web', {
+      params: { s: term, type: 100, offset: 0, total: true, limit: 10 },
+      headers: { 'User-Agent': UA_BROWSER, 'Referer': 'https://music.163.com/' },
+      timeout: 8000,
+    });
+    const artists = (resp.data && resp.data.result && resp.data.result.artists) || [];
+    let best = null;
+    let bestScore = 0;
+    for (const a of artists) {
+      if (!a || !a.picUrl) continue;
+      const sc = artistNameScore(a.name || '', term);
+      if (sc > bestScore) { best = a; bestScore = sc; }
+    }
+    if (best && bestScore >= 0.6) {
+      url = String(best.picUrl).replace(/^http:/i, 'https:') + '?param=300y300';
+      source = 'netease';
+    }
+  } catch (e) {
+    console.warn('[artist-photo] 网易云歌手搜索失败:', e.message);
+  }
+  if (!url) return { status: 404 };
+  try {
+    const img = await axios.get(url, {
+      responseType: 'arraybuffer',
+      headers: { 'User-Agent': UA_BROWSER, 'Referer': 'https://music.163.com/' },
+      timeout: 12000,
+    });
+    return {
+      status: 200,
+      mime: (img.headers && img.headers['content-type']) || 'image/jpeg',
+      data: Buffer.from(img.data).toString('base64'),
+      source,
+    };
+  } catch (e) {
+    // 图片下载失败时退回远程地址，由渲染进程直接加载
+    return { status: 200, url, source };
+  }
+});
+// ───────────────────────── MSP 服务器账号 ─────────────────────────
+// 连接用户自建 MSP 服务器：登录态保存到 userData，接口请求统一走 server:request
+function serverProfilePath() {
+  return path.join(app.getPath('userData'), 'server-profile.json');
+}
+function serverSessionPath() {
+  return path.join(app.getPath('userData'), 'server-session.json');
+}
+function readServerProfile() {
+  try {
+    return { mode: 'local', address: '', account: '', ...JSON.parse(fs.readFileSync(serverProfilePath(), 'utf-8')) };
+  } catch { return { mode: 'local', address: '', account: '' }; }
+}
+function writeServerProfile(profile) {
+  try { fs.writeFileSync(serverProfilePath(), JSON.stringify(profile, null, 2), 'utf-8'); }
+  catch (e) { console.warn('[server] 档案写入失败:', e.message); }
+}
+function readServerSession() {
+  try { return JSON.parse(fs.readFileSync(serverSessionPath(), 'utf-8')); }
+  catch { return null; }
+}
+function writeServerSession(session) {
+  try { fs.writeFileSync(serverSessionPath(), JSON.stringify(session), { mode: 0o600 }); }
+  catch (e) { console.warn('[server] 会话写入失败:', e.message); }
+}
+function normalizeServerAddress(input) {
+  let s = String(input || '').trim().replace(/\/+$/, '');
+  if (!s) throw new Error('请输入服务器地址');
+  if (!/^https?:\/\//i.test(s)) {
+    const host = s.split(/[:/]/)[0];
+    s = (/^(localhost|127\.0\.0\.1)$/i.test(host) ? 'http://' : 'https://') + s;
+  }
+  return s;
+}
+/** 首次连接记住服务器指纹，之后变更即拒绝（防中间人替换） */
+async function verifyServerFingerprint(base, session) {
+  try {
+    const resp = await axios({
+      url: base + '/api/v1/fingerprint',
+      method: 'GET',
+      headers: session && session.access_token ? { Authorization: 'Bearer ' + session.access_token } : {},
+      timeout: 8000,
+      validateStatus: () => true,
+    });
+    if (resp.status !== 200 || !resp.data || !resp.data.fingerprint) return { ok: true, skipped: true };
+    const fp = String(resp.data.fingerprint);
+    const profile = readServerProfile();
+    if (profile.fingerprint && profile.fingerprint !== fp) {
+      return { ok: false, error: '服务器指纹已变更，请确认是否连接到了正确的服务器' };
+    }
+    if (!profile.fingerprint) {
+      profile.fingerprint = fp;
+      profile.fingerprintAt = Date.now();
+      writeServerProfile(profile);
+    }
+    return { ok: true, fingerprint: fp };
+  } catch {
+    return { ok: true, skipped: true };
+  }
+}
+
+ipcMain.handle('server:get-profile', () => readServerProfile());
+ipcMain.handle('server:set-mode', (_e, mode) => {
+  const p = readServerProfile();
+  p.mode = mode === 'server' ? 'server' : 'local';
+  writeServerProfile(p);
+  return p;
+});
+ipcMain.handle('server:login', async (_e, opts) => {
+  try {
+    const base = normalizeServerAddress(opts && opts.address);
+    const resp = await axios({
+      url: base + '/api/v1/auth/login',
+      method: 'POST',
+      data: {
+        account: String((opts && opts.account) || '').trim(),
+        password: String((opts && opts.password) || ''),
+        device: String((opts && opts.device) || 'desktop'),
+      },
+      timeout: 10000,
+      validateStatus: () => true,
+    });
+    if (resp.status !== 200) {
+      return { ok: false, error: (resp.data && resp.data.error && resp.data.error.message) || '登录失败' };
+    }
+    const session = { address: base, ...resp.data };
+    writeServerSession(session);
+    const fp = await verifyServerFingerprint(base, session);
+    if (!fp.ok) return { ok: false, error: fp.error };
+    const profile = { ...readServerProfile(), mode: 'server', address: base, account: String((opts && opts.account) || '').trim() };
+    writeServerProfile(profile);
+    return { ok: true, profile, user: resp.data.user };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+/** 读取服务器二进制资源（歌手照片等），返回 base64 便于渲染进程直接显示 */
+ipcMain.handle('server:asset', async (_e, pathname) => {
+  try {
+    const session = readServerSession();
+    if (!session || !session.address) return { status: 0, error: '尚未连接服务器' };
+    const resp = await axios({
+      url: session.address + String(pathname || ''),
+      method: 'GET',
+      responseType: 'arraybuffer',
+      headers: session.access_token ? { Authorization: 'Bearer ' + session.access_token } : {},
+      timeout: 12000,
+      validateStatus: () => true,
+    });
+    const mime = String((resp.headers && resp.headers['content-type']) || 'image/jpeg').split(';')[0];
+    return { status: resp.status, mime, data: resp.status === 200 ? Buffer.from(resp.data).toString('base64') : '' };
+  } catch (e) {
+    return { status: 0, error: e.message };
+  }
+});
+
+ipcMain.handle('server:logout', () => {
+  try { fs.unlinkSync(serverSessionPath()); } catch { /* 忽略 */ }
+  const p = readServerProfile();
+  p.mode = 'local';
+  writeServerProfile(p);
+  return { ok: true };
+});
+/** { method, path, body, auth } → { status, data, error }（401 时自动刷新令牌） */
+ipcMain.handle('server:request', async (_e, req) => {
+  try {
+    const session = readServerSession();
+    if (!session || !session.address) return { status: 0, error: '尚未连接服务器' };
+    const headers = { Accept: 'application/json, text/plain, */*' };
+    if (req.auth !== false && session.access_token) headers.Authorization = 'Bearer ' + session.access_token;
+    const doRequest = () => axios({
+      url: session.address + String((req && req.path) || ''),
+      method: (req && req.method) || 'GET',
+      headers,
+      data: req && req.body,
+      timeout: 15000,
+      validateStatus: () => true,
+    });
+    let resp = await doRequest();
+    if (resp.status === 401 && req.auth !== false && session.refresh_token) {
+      const refresh = await axios({
+        url: session.address + '/api/v1/auth/refresh',
+        method: 'POST',
+        data: { refresh_token: session.refresh_token },
+        timeout: 10000,
+        validateStatus: () => true,
+      });
+      if (refresh.status === 200) {
+        Object.assign(session, refresh.data);
+        writeServerSession(session);
+        headers.Authorization = 'Bearer ' + session.access_token;
+        resp = await doRequest();
+      }
+    }
+    return { status: resp.status, data: resp.data };
+  } catch (e) {
+    return { status: 0, error: e.message };
+  }
+});
+
 ipcMain.handle('netease-login', async (_e, phone, password, captcha) => {
   return await NeteaseAPI.loginPhone(phone, password, captcha);
 });
@@ -4578,22 +4679,11 @@ ipcMain.handle('netease-web-login', async () => {
 // ============================================================
 // B站 IPC
 // ============================================================
-/** 插件优先：B 站能力由 com.msp.bilibili 插件提供，失败自动回退到内置实现 */
-async function viaBiliPlugin(method, args, fallback) {
-  try {
-    const r = await pluginHost.call('com.msp.bilibili', method, args);
-    if (r && r.ok) return r.value;
-    throw new Error(r && r.error);
-  } catch (e) {
-    console.warn(`[plugin] ${method} 不可用，使用内置实现:`, e.message);
-    return fallback();
-  }
-}
 ipcMain.handle('bilibili-search', async (_e, keyword) => {
-  return viaBiliPlugin('sources.search', { keyword, limit: 15 }, () => BilibiliAPI.search(keyword, 15));
+  return await BilibiliAPI.search(keyword, 15);
 });
 ipcMain.handle('bilibili-popular', async (_e, opts) => {
-  return viaBiliPlugin('bilibili.popular', opts || {}, () => BilibiliAPI.popular(opts || {}));
+  return await BilibiliAPI.popular(opts || {});
 });
 ipcMain.handle('bilibili-danmaku', async (_e, cid) => {
   return await BilibiliAPI.danmaku(cid);
@@ -4602,9 +4692,7 @@ ipcMain.handle('bilibili-comments', async (_e, bvid) => {
   return await BilibiliAPI.comments(bvid, 20);
 });
 ipcMain.handle('bilibili-video-url', async (_e, bvid) => {
-  const v = await viaBiliPlugin('sources.resolveStream', { bvid }, () => BilibiliAPI.getVideoUrl(bvid, 64));
-  if (!v) return BilibiliAPI.getVideoUrl(bvid, 64);
-  return v;
+  return await BilibiliAPI.getVideoUrl(bvid, 64);
 });
 ipcMain.handle('bilibili-qrcode', async () => {
   return await BilibiliAPI.getLoginQrcode();
@@ -4900,7 +4988,6 @@ ipcMain.handle('fs-delete', async (event, targetPath) => {
 // 单实例锁：已最小化到托盘时再次启动/点击图标，聚焦恢复已有窗口而非开第二个
 const gotSingleLock = app.requestSingleInstanceLock();
 if (!gotSingleLock) {
-  console.error('[single-instance] 单实例锁被占用（已有 MSPMusic 实例在运行，可能在托盘），本次启动退出。');
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -4909,30 +4996,16 @@ if (!gotSingleLock) {
 
   app.whenReady().then(async () => {
     await libraryDb.init(app.getPath('userData'));
-    if (await maybeApplyPendingUpdate()) return;
-    // MSP Music 服务器自动登录：仅决定 createWindow 还是 createMspLoginWindow，
-    // 不提前 return——后续插件/托盘/协议 handler 必须全部初始化
-    let mspNeedLogin = false;
-    try {
-      mspNeedLogin = !(await mspAutoLogin());
-    } catch (e) {
-      console.warn('[msp-login] 自动登录检查失败，走登录窗口:', e.message);
-      mspNeedLogin = true;
-    }
-    // 插件系统在曲库就绪后加载；插件失败不影响主程序启动
-    try {
-      pluginHost.init({
-        pluginsDir: path.join(__dirname, 'plugins'),
-        userDataDir: app.getPath('userData'),
-      });
-      console.log('[plugin-host] 已加载插件:', pluginHost.list().map((p) => `${p.id}=${p.status}`).join(', ') || '无');
-    } catch (e) {
-      console.warn('[plugin-host] 初始化失败:', e.message);
-    }
     loadTrayPrefs();
 
     // 旧版 metadata-cache.json → 16 分片迁移（首次运行时执行）
     migrateOldMetaCache();
+
+    // 局域网互通：若上次开启则自动启动（手机端无需等待界面操作即可发现电脑）
+    const lanCfg = readLanConfig();
+    if (lanCfg.enabled) {
+      startLanWithConfig(lanCfg).catch((e) => console.warn('[LAN] 自启动失败:', e.message));
+    }
 
     // 给 B站 CDN、网易云音频、QQ音乐 CDN 的媒体请求注入 Referer
     session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -4953,15 +5026,8 @@ if (!gotSingleLock) {
       callback({ requestHeaders: details.requestHeaders });
     });
 
-    // 登录流程：需要登录先出登录窗口（登录成功后 msp-login:finish 里 createWindow）；
-    // 已自动登录则直接进主窗口
-    if (mspNeedLogin) {
-      createMspLoginWindow();
-      createTray();
-    } else {
-      createWindow();
-      createTray();
-    }
+    createWindow();
+    createTray();
     // bilistream 协议：带 Referer 拉取 B站视频流，并转发 Range 等请求头以支持拖动
     protocol.handle('bilistream', async (request) => {
       try {
