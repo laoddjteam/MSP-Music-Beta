@@ -202,8 +202,17 @@ function saveMspSession(sess) {
 function clearMspSession() {
   try { fs.unlinkSync(MSP_SESSION_FILE()); } catch {}
 }
+// 归一化服务器地址：保留显式 scheme；IP/localhost → http，公网域名 → https（反代/隧道场景）
+function normalizeMspServer(server) {
+  let v = String(server || '').trim().replace(/\/+$/, '');
+  if (!v) return '';
+  if (/^https?:\/\//i.test(v)) return v;
+  const host = v.split('/')[0];
+  if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(host) || /^localhost(:\d+)?$/i.test(host)) return 'http://' + v;
+  return 'https://' + v;
+}
 function mspServerUrl(server) {
-  return 'http://' + String(server || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  return normalizeMspServer(server);
 }
 function jwtExp(tok) {
   try {
@@ -293,6 +302,56 @@ function registerMspLoginIpc() {
   ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
   // 在文件管理器中显示文件
   ipcMain.handle('reveal-path', (_e, p) => { try { shell.showItemInFolder(String(p || '')); return { ok: true }; } catch { return { ok: false }; } });
+  // ── 服务器曲目本地缓存：下载到 userData/server-cache/，完成后按本地文件播放（走引擎）──
+  const serverCacheDir = path.join(app.getPath('userData'), 'server-cache');
+  const cacheDownloading = new Set();
+  ipcMain.handle('server-cache:lookup', (_e, trackKey) => {
+    try {
+      const k = String(trackKey || '').replace(/[^0-9a-f]/g, '');
+      if (!k || !fs.existsSync(serverCacheDir)) return { cached: false };
+      const hit = fs.readdirSync(serverCacheDir).find((f) => f.startsWith(k + '.'));
+      if (hit) return { cached: true, path: path.join(serverCacheDir, hit), ext: path.extname(hit) };
+    } catch { /* ignore */ }
+    return { cached: false };
+  });
+  ipcMain.on('server-cache:download', async (_e, payload) => {
+    const { trackKey, url, ext } = payload || {};
+    const k = String(trackKey || '').replace(/[^0-9a-f]/g, '');
+    if (!k || !url || cacheDownloading.has(k)) return;
+    cacheDownloading.add(k);
+    try {
+      fs.mkdirSync(serverCacheDir, { recursive: true });
+      const dest = path.join(serverCacheDir, k + (ext || '.flac'));
+      if (!fs.existsSync(dest)) {
+        const { net } = require('electron');
+        let received = 0, total = 0, lastPct = -1;
+        await new Promise((resolve, reject) => {
+          const req = net.request({ url: String(url), useSessionCookies: false });
+          req.on('response', (res) => {
+            total = Number(res.headers['content-length']) || 0;
+            const out = fs.createWriteStream(dest);
+            res.on('data', (chunk) => {
+              received += chunk.length;
+              out.write(chunk);
+              const pct = total > 0 ? Math.floor((received / total) * 100) : Math.min(99, Math.floor(received / 1048576));
+              if (pct !== lastPct && (pct % 5 === 0 || pct >= 100)) { lastPct = pct; try { BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('server-cache:progress', { trackKey: k, pct, received, total })); } catch {} }
+            });
+            res.on('end', () => { out.end(); resolve(); });
+            res.on('error', reject);
+            out.on('error', reject);
+          });
+          req.on('error', reject);
+          req.end();
+        });
+      }
+      const hit = path.join(serverCacheDir, k + (ext || '.flac'));
+      try { BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('server-cache:progress', { trackKey: k, pct: 100, path: hit })); } catch {}
+    } catch (err) {
+      console.warn('[server-cache] 下载失败:', err.message);
+    } finally {
+      cacheDownloading.delete(k);
+    }
+  });
   // 渲染层引擎调试日志 → 落盘
   ipcMain.on('engine:debug', (_e, msg) => engineDebugLog('[renderer] ' + msg));
   // 从设置页打开登录窗口（清「跳过」标记）

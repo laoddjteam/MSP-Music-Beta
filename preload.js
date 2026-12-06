@@ -92,6 +92,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onMspSessionChanged: (cb) => ipcRenderer.on('msp-session-changed', () => cb()),
   /** MSP API 代理：{ path, method?, body? } → { status, data }，自动带 token + 刷新 */
   mspRequest: (req) => ipcRenderer.invoke('msp-request', req),
+  /** 服务器曲目缓存：查询 / 后台下载 / 进度事件 */
+  serverCacheLookup: (trackKey) => ipcRenderer.invoke('server-cache:lookup', String(trackKey || '')),
+  serverCacheDownload: (payload) => ipcRenderer.send('server-cache:download', payload),
+  onServerCacheProgress: (cb) => ipcRenderer.on('server-cache:progress', (_e, d) => { try { cb(d); } catch { /* ignore */ } }),
   /** 在系统文件管理器中显示文件 */
   revealInFolder: (p) => ipcRenderer.invoke('reveal-path', p),
   /** 引擎调试日志（fire-and-forget，写入 userData/engine-debug.log） */

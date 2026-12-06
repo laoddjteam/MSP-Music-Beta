@@ -3534,12 +3534,18 @@ import { scoreMvResults } from '../lib/match.mjs';
       const item = playlistData[index];
       // 服务器曲目：走签名流地址（audio 元素直通）
       if (item.server) {
-        await playServerSong({ id: item.serverId,
+        try {
+          const st = await electronAPI.serverCacheLookup(item.serverId);
+          if (st && st.cached) { item.path = st.path; item.server = false; item._serverOrigin = true; item.ext = st.ext || item.ext; }
+        } catch { /* ignore */ }
+        if (item.server) {
+          await playServerSong({ id: item.serverId,
           name: (item.meta && item.meta.title) || item.name,
           artist: (item.meta && item.meta.artist) || '',
           album: (item.meta && item.meta.album) || '',
           duration: (item.meta && item.meta.duration) || 0 });
-        return;
+          return;
+        }
       }
       const meta = item.meta;
       // 断点（CUE 轨时长可直接算出；普通轨先查记录中保存的时长）
@@ -8446,6 +8452,21 @@ import { scoreMvResults } from '../lib/match.mjs';
     navHome.addEventListener('click', showHomeView);
     navPlaylist.addEventListener('click', showPlaylistView);
     if (navArtists) navArtists.addEventListener('click', () => { views.show('artists'); });
+    if (electronAPI.onServerCacheProgress) {
+      const cacheDoneOnce = new Set();
+      electronAPI.onServerCacheProgress((d) => {
+        if (!d || !d.trackKey) return;
+        if (d.pct >= 100) {
+          if (cacheDoneOnce.has(d.trackKey)) return;
+          cacheDoneOnce.add(d.trackKey);
+          const it = playlistData.find((x) => x.server && x.serverId === d.trackKey);
+          if (it) { it.cachedPath = d.path; }
+          const nm = it ? ((it.meta && it.meta.title) || it.name) : d.trackKey;
+          showToast && showToast('《' + nm + '》已缓存，下次播放自动走无损引擎');
+          if (it && it.server === false) renderPlaylist(currentFilter);
+        }
+      });
+    }
     const artistsBackBtn = $('artists-back-btn');
     if (artistsBackBtn) artistsBackBtn.addEventListener('click', () => views.show('artists'));
     navAlbum.addEventListener('click', showAlbumView);
@@ -10422,7 +10443,14 @@ import { scoreMvResults } from '../lib/match.mjs';
         serverTracks = [];
         mspServerBase = '';
         if (s && s.hasSession) {
-          mspServerBase = 'http://' + String(s.server || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+          mspServerBase = (() => {
+            let v = String(s.server || '').trim().replace(/\/+$/, '');
+            if (!v) return '';
+            if (/^https?:\/\//i.test(v)) return v;
+            const host = v.split('/')[0];
+            if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(host) || /^localhost(:\d+)?$/i.test(host)) return 'http://' + v;
+            return 'https://' + v;
+          })();
           const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks' });
           if (r.status === 200 && Array.isArray(r.data && r.data.tracks)) serverTracks = r.data.tracks;
         }
@@ -10430,6 +10458,13 @@ import { scoreMvResults } from '../lib/match.mjs';
       // 并入统一曲库 + 预取封面，然后刷新各视图
       syncServerTracksIntoLibrary();
       await preloadServerCovers();
+      // 已缓存的服务器曲目：水合缓存路径（下次播放自动走引擎 Bit-perfect）
+      if (electronAPI.serverCacheLookup) {
+        for (const it of playlistData) {
+          if (!it.server) continue;
+          try { const st = await electronAPI.serverCacheLookup(it.serverId); if (st && st.cached) { it.cachedPath = st.path; it.ext = st.ext || it.ext; } } catch { /* ignore */ }
+        }
+      }
       // 本地曲目与服务器曲目按 标题+歌手 匹配，借用服务器已刮削的封面
       const normTitle = (t) => String(t || '').toLowerCase().replace(/\s*[（(][^）)]*[)）]\s*/g, '').replace(/\s+/g, ' ').trim();
       let matched = 0;
@@ -10450,7 +10485,38 @@ import { scoreMvResults } from '../lib/match.mjs';
         artist: t.artist || '', album: t.album || '', duration: t.duration || 0 };
     }
     /** 播放服务器曲目：实时换取签名流地址（60s 有效），走 audio 元素直通 */
+    /** 请求后台缓存某首服务器曲目（去重；下载完成由进度事件提示） */
+    const serverCacheInFlight = new Set();
+    async function requestServerCache(song, ext) {
+      const key = song && song.id;
+      if (!key || serverCacheInFlight.has(key)) return;
+      serverCacheInFlight.add(key);
+      try {
+        const st = await electronAPI.serverCacheLookup(key);
+        if (st && st.cached) return;
+        const r = await electronAPI.mspRequest({ path: '/api/v1/stream/' + key + '/url', method: 'POST', body: { ttl: 21600 } });
+        if (r.status === 200 && r.data && r.data.url) electronAPI.serverCacheDownload({ trackKey: key, url: r.data.url, ext: ext || song.ext || '.flac' });
+      } catch { /* 缓存失败不影响流式播放 */ }
+      finally { serverCacheInFlight.delete(key); }
+    }
+    /** 缓存命中：把 playlistData 中的服务器条目转为本地文件（引擎 Bit-perfect 接管），返回索引或 -1 */
+    async function promoteCachedServerItem(song) {
+      const st = await electronAPI.serverCacheLookup(song.id);
+      if (!st || !st.cached) return -1;
+      const idx = playlistData.findIndex((x) => x.server && x.serverId === song.id);
+      if (idx < 0) return -1;
+      const it = playlistData[idx];
+      it.path = st.path; it.server = false; it._serverOrigin = true;
+      it.ext = st.ext || it.ext;
+      return idx;
+    }
     async function playServerSong(song, opts = {}) {
+      // 缓存命中：转本地后走 playSong（Rust 引擎接管，不再卡也不再浏览器解码）
+      try {
+        const cachedIdx = await promoteCachedServerItem(song);
+        if (cachedIdx >= 0) { await playSong(cachedIdx); return; }
+      } catch { /* 回退流式 */ }
+      requestServerCache(song, song.ext);
       const token = ++onlinePlaySeq;
       await stopOfficialPlayback();
       await stopEngine();
