@@ -50,7 +50,12 @@
       "update-state.js",
       "updater/**",
       "dist/**",
-      "dist/*.map"
+      "dist/*.map",
+      "mini.html",
+      "mini-preload.js",
+      "lyrics.html",
+      "lyrics-preload.js",
+      "lan-server.js"
     ],
     "extraResources": [
       {
@@ -73,11 +78,16 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "allowElevation": true,
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh"
+      "include": "build/installer.nsh",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "shortcutName": "MSP Music Beta",
+      "artifactName": "MSPMusic-Beta-Setup-${version}.${ext}"
     },
     "linux": {
       "target": [
@@ -99,18 +109,6 @@
       "synopsis": "MSP Music - local music player (Beta)",
       "maintainer": "MSP Music <msp@local>",
       "artifactName": "MSPMusic-Beta-${version}-linux-${arch}.${ext}"
-    },
-    "nsis": {
-      "oneClick": true,
-      "perMachine": false,
-      "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico",
-      "shortcutName": "MSP Music Beta",
-      "artifactName": "MSPMusic-Beta-Setup-${version}.${ext}"
     }
   },
   "dependencies": {

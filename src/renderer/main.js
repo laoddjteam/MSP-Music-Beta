@@ -1649,17 +1649,34 @@ import { scoreMvResults } from '../lib/match.mjs';
     var artistPhotoCache = {};
     async function getArtistPhotoUrl(name) {
       name = String(name || '').trim();
-      if (!name || !electronAPI.mspRequest) return '';
+      if (!name) return '';
       if (Object.prototype.hasOwnProperty.call(artistPhotoCache, name)) return artistPhotoCache[name];
       artistPhotoCache[name] = '';
-      try {
-        const r = await electronAPI.mspRequest({ path: '/api/v1/library/artist-photo?name=' + encodeURIComponent(name), responseType: 'arraybuffer' });
-        if (r.status === 200 && r.data && r.data.byteLength > 0) {
-          const url = URL.createObjectURL(new Blob([r.data], { type: 'image/jpeg' }));
-          artistPhotoCache[name] = url;
-          return url;
-        }
-      } catch { /* ignore */ }
+      // ① 服务器刮削的歌手照片
+      if (electronAPI.mspRequest) {
+        try {
+          const r = await electronAPI.mspRequest({ path: '/api/v1/library/artist-photo?name=' + encodeURIComponent(name), responseType: 'arraybuffer' });
+          if (r.status === 200 && r.data && r.data.byteLength > 0) {
+            const url = URL.createObjectURL(new Blob([r.data], { type: 'image/jpeg' }));
+            artistPhotoCache[name] = url;
+            return url;
+          }
+        } catch { /* ignore */ }
+      }
+      // ② 网易云直抓（friend 版回退路径）
+      if (electronAPI.artistPhoto) {
+        try {
+          const n = await electronAPI.artistPhoto(name);
+          if (n && n.status === 200) {
+            if (n.data) {
+              const url = 'data:' + (n.mime || 'image/jpeg') + ';base64,' + n.data;
+              artistPhotoCache[name] = url;
+              return url;
+            }
+            if (n.url) { artistPhotoCache[name] = n.url; return n.url; }
+          }
+        } catch { /* ignore */ }
+      }
       return '';
     }
     /** 歌手名归一化：去掉括号别名后缀（"宇多田光 (宇多田ヒカル)" → "宇多田光"） */
@@ -7184,6 +7201,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     const searchView = $('search-view');
     const albumView = $('album-view');
     const artistsView = $('artists-view');
+    const serverView = $('server-view');
     const recommendView = $('recommend-view');
     const recentView = $('recent-view');
     const favoritesView = $('favorites-view');
@@ -7304,7 +7322,8 @@ import { scoreMvResults } from '../lib/match.mjs';
     const navTune = $('nav-tune');
     const navBili = $('nav-bili');
     const settingsBtn = $('settings-btn');
-    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, artists: navArtists, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, plugins: $('nav-plugins'), settings: settingsBtn };
+    const navServer = $('nav-server');
+    const navBtns = { home: navHome, playlist: navPlaylist, album: navAlbum, artists: navArtists, serverlib: navServer, favorites: navFavorites, bili: navBili, audio: navAudio, tune: navTune, plugins: $('nav-plugins'), settings: settingsBtn };
 
     // ── 侧栏滑动指示条：在 #sidebar-nav 内按钮背后滑移；设置按钮在 footer，不参与 ──
     const navIndicator = $('nav-indicator');
@@ -7431,6 +7450,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       playlist: { el: playlistView, nav: 'playlist', activate: () => { setActiveNav('playlist'); renderPlaylist(currentFilter); } },
       album: { el: albumView, nav: 'album', activate: () => { setActiveNav('album'); renderAlbumGrid(); } },
       artists: { el: artistsView, nav: 'artists', activate: () => { setActiveNav('artists'); renderArtists(); } },
+      serverlib: { el: serverView, nav: 'serverlib', activate: () => { setActiveNav('serverlib'); loadServerLibrary(); } },
       player: { el: playerView, activate: () => setActiveNav(null) },
       search: { el: searchView, activate: () => setActiveNav(null) },
       settings: { el: settingsView, nav: 'settings', activate: () => {
@@ -8425,6 +8445,7 @@ import { scoreMvResults } from '../lib/match.mjs';
 
     /** 设置标签页定义：key → { onOpen } */
     const SETTINGS_SUB_PAGES = {
+      lan: { onOpen: () => { refreshLanUI(); startLanPeersPoll(); } },
       dirs: { onOpen: () => { renderDirsList(); syncFmDirSelect(); if (fmDir) renderFileManager(); else { fmContent.style.display = 'none'; fmShowMsg('请先添加音乐文件夹'); } } },
       preview: { onOpen: () => loadPreviewAll() },
       playback: { onOpen: () => {} },
@@ -8452,6 +8473,366 @@ import { scoreMvResults } from '../lib/match.mjs';
     navHome.addEventListener('click', showHomeView);
     navPlaylist.addEventListener('click', showPlaylistView);
     if (navArtists) navArtists.addEventListener('click', () => { views.show('artists'); });
+    if (navServer) navServer.addEventListener('click', () => { views.show('serverlib'); });
+    // ── 桌面歌词：把当前歌词行同步到独立的置顶透明窗口（自 friend 版移植）──
+    let desktopLyricOpen = false;
+    function desktopLyricPayload() {
+      const idx = currentActiveLyricIdx;
+      const line = idx >= 0 ? lyricsData[idx] : null;
+      const nextLine = idx >= 0 && idx < lyricsData.length - 1 ? lyricsData[idx + 1] : null;
+      return {
+        cur: line ? (line.text || '') : '',
+        trans: line && line.translation ? line.translation : '',
+        next: nextLine ? (nextLine.text || '') : '',
+        playing: !!isPlaying,
+      };
+    }
+    function updateDesktopLyricButtons() {
+      ['desktop-lyric-btn'].forEach((id) => {
+        const el = $(id);
+        if (el) el.classList.toggle('active', desktopLyricOpen);
+      });
+    }
+    function pushDesktopLyric() {
+      if (!desktopLyricOpen || !electronAPI.desktopLyricUpdate) return;
+      electronAPI.desktopLyricUpdate(desktopLyricPayload());
+    }
+    async function toggleDesktopLyric() {
+      try {
+        const r = await electronAPI.desktopLyricToggle();
+        desktopLyricOpen = !!(r && r.open);
+        updateDesktopLyricButtons();
+        if (desktopLyricOpen) pushDesktopLyric();
+      } catch (err) { console.warn('[desktop-lyric] 切换失败:', err.message); }
+    }
+    if (electronAPI.onDesktopLyricState) {
+      electronAPI.onDesktopLyricState((open) => {
+        desktopLyricOpen = !!open;
+        updateDesktopLyricButtons();
+        if (desktopLyricOpen) pushDesktopLyric();
+      });
+    }
+    if (electronAPI.desktopLyricIsOpen) {
+      electronAPI.desktopLyricIsOpen().then((open) => { desktopLyricOpen = !!open; updateDesktopLyricButtons(); }).catch(() => {});
+    }
+    if (electronAPI.onDesktopLyricCommand) {
+      electronAPI.onDesktopLyricCommand((cmd) => { if (cmd === 'toggle-play') $('play-btn').click(); });
+    }
+    setInterval(pushDesktopLyric, 500);
+    const desktopLyricBtn = $('desktop-lyric-btn');
+    if (desktopLyricBtn) desktopLyricBtn.addEventListener('click', () => toggleDesktopLyric());
+
+    // ── 迷你播放器（自 friend 版移植）──
+    function miniPlayerPayload() {
+      const cs = getComputedStyle(document.body);
+      return {
+        title: barSongTitle.textContent || '',
+        artist: barSongArtist.textContent || '',
+        cover: barCoverImg.getAttribute('src') ? (barCoverImg.currentSrc || barCoverImg.src || '') : '',
+        playing: !!isPlaying,
+        cur: Math.max(0, playTime()),
+        dur: Math.max(0, playDuration()),
+        theme: document.body.dataset.theme === 'dark' ? 'dark' : 'light',
+        accent: cs.getPropertyValue('--accent').trim(),
+        accentContrast: cs.getPropertyValue('--accent-contrast').trim(),
+        accentSoft: cs.getPropertyValue('--accent-soft').trim(),
+        progress: cs.getPropertyValue('--progress-color').trim(),
+        progressKnob: cs.getPropertyValue('--progress-knob').trim(),
+      };
+    }
+    setInterval(() => {
+      if (electronAPI.miniPlayerUpdate) electronAPI.miniPlayerUpdate(miniPlayerPayload());
+    }, 500);
+    const miniBtn = $('mini-btn');
+    if (miniBtn) miniBtn.addEventListener('click', () => {
+      electronAPI.openMiniPlayer().catch((err) => console.warn('[mini] 打开失败:', err.message));
+    });
+    if (electronAPI.onMiniPlayerCommand) {
+      electronAPI.onMiniPlayerCommand((cmd) => {
+        if (cmd === 'toggle-play') playBtn.click();
+        else if (cmd === 'prev') prevBtn.click();
+        else if (cmd === 'next') nextBtn.click();
+      });
+    }
+    if (electronAPI.onMiniPlayerSeek) {
+      electronAPI.onMiniPlayerSeek((ratio) => {
+        const dur = playDuration();
+        if (!dur) return;
+        seekRelative(Math.max(0, Math.min(1, Number(ratio) || 0)) * dur);
+      });
+    }
+
+    // ── 服务器曲库视图（自 friend 版移植，适配统一 API）──
+    let slServerLibraryTracks = [];
+    let slServerViewTracks = [];
+    let slLibraryLoading = false;
+    function slSongOf(t) {
+      return {
+        id: t.id != null ? t.id : t.track_key,
+        trackKey: t.track_key || t.id,
+        name: t.title || t.name || '未知曲目',
+        artist: t.artist || '',
+        album: t.album || '',
+        duration: Number(t.duration) || 0,
+      };
+    }
+    function fmtServerTime(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+    function escHtmlSl(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function renderServerLibrary() {
+      const list = $('server-list');
+      const count = $('server-track-count');
+      const q = (($('server-search-input') || {}).value || '').trim().toLowerCase();
+      slServerViewTracks = q
+        ? slServerLibraryTracks.filter((t) => [t.title, t.name, t.artist, t.album].some((v) => String(v || '').toLowerCase().includes(q)))
+        : slServerLibraryTracks;
+      if (!slServerViewTracks.length) {
+        list.innerHTML = '<div class="server-empty">' + (q ? '没有匹配的歌曲' : '服务器曲库为空') + '</div>';
+        count.textContent = q ? '0 / ' + slServerLibraryTracks.length + ' 首' : '0 首歌曲';
+        return;
+      }
+      count.textContent = q
+        ? slServerViewTracks.length + ' / ' + slServerLibraryTracks.length + ' 首'
+        : slServerLibraryTracks.length + ' 首歌曲';
+      list.innerHTML = slServerViewTracks.map((t, i) => {
+        const sg = slSongOf(t);
+        return '<div class="server-track-row" data-index="' + i + '">' +
+          '<div class="server-track-cover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>' +
+          '<div class="server-track-main"><div class="server-track-title">' + escHtmlSl(sg.name) + '</div>' +
+          '<div class="server-track-sub">' + (escHtmlSl([sg.artist, sg.album].filter(Boolean).join(' · ')) || '—') + '</div></div>' +
+          '<div class="server-track-dur">' + (sg.duration ? fmtServerTime(sg.duration) : '—') + '</div></div>';
+      }).join('');
+      // 封面：走统一的服务器封面缓存
+      if (typeof getServerCoverUrl === 'function') {
+        list.querySelectorAll('.server-track-row').forEach((row, i) => {
+          const key = slSongOf(slServerViewTracks[i]).trackKey;
+          if (!key) return;
+          const coverEl = row.querySelector('.server-track-cover');
+          getServerCoverUrl(key).then((url) => {
+            if (url && coverEl) coverEl.innerHTML = '<img src="' + url + '" alt="">';
+          }).catch(() => {});
+        });
+      }
+    }
+    async function loadServerLibrary() {
+      const notConn = $('server-not-connected');
+      const list = $('server-list');
+      const count = $('server-track-count');
+      if (!electronAPI.mspSessionInfo || !electronAPI.mspRequest) return;
+      let sess = null;
+      try { sess = await electronAPI.mspSessionInfo(); } catch { /* ignore */ }
+      if (!sess || !sess.hasSession) {
+        slServerLibraryTracks = [];
+        notConn.style.display = 'block';
+        list.innerHTML = '';
+        count.textContent = '';
+        return;
+      }
+      notConn.style.display = 'none';
+      if (slLibraryLoading) return;
+      slLibraryLoading = true;
+      count.textContent = '加载中…';
+      try {
+        const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks' });
+        if (r && r.status === 200 && r.data && Array.isArray(r.data.tracks)) {
+          slServerLibraryTracks = r.data.tracks;
+          renderServerLibrary();
+        } else {
+          slServerLibraryTracks = [];
+          list.innerHTML = '<div class="server-empty">读取失败：' + escHtmlSl((r && r.error) || (r && r.status === 401 ? '会话已过期，请重新登录' : '服务器返回异常')) + '</div>';
+          count.textContent = '0 首歌曲';
+        }
+      } catch (e) {
+        slServerLibraryTracks = [];
+        list.innerHTML = '<div class="server-empty">读取失败：' + escHtmlSl(e.message) + '</div>';
+        count.textContent = '0 首歌曲';
+      } finally {
+        slLibraryLoading = false;
+      }
+    }
+    const serverSearchInput = $('server-search-input');
+    if (serverSearchInput) serverSearchInput.addEventListener('input', () => renderServerLibrary());
+    const serverList = $('server-list');
+    if (serverList) serverList.addEventListener('click', (e) => {
+      const row = e.target.closest('.server-track-row');
+      if (!row) return;
+      const i = Number(row.dataset.index) || 0;
+      const t = slServerViewTracks[i];
+      if (!t) return;
+      const song = slSongOf(t);
+      playServerSong(song, { queue: slServerViewTracks.map(slSongOf), queueIndex: i });
+    });
+
+    // ── 局域网互通：曲库同步 + 设置页控制（自 friend 版移植）──
+    function buildLanTracks() {
+      return playlistData
+        .filter((it) => {
+          if (it.cue || !it.path) return false;
+          return !/^[a-z][a-z0-9+.-]*:/i.test(it.path) || /^[A-Za-z]:[\\/]/.test(it.path) || it.path.startsWith('\\\\') || it.path.startsWith('/');
+        })
+        .map((it) => {
+          const m = it.meta || {};
+          const ext = (it.ext || '').toLowerCase();
+          const fallbackTitle = (it.name || '').replace(/\.[^.]+$/, '');
+          return {
+            title: m.title || fallbackTitle,
+            artist: m.artist || '',
+            album: m.album || '',
+            duration: Math.round((m.duration || 0) * 1000),
+            ext: ext.startsWith('.') ? ext : (ext ? '.' + ext : ''),
+            path: it.path,
+          };
+        });
+    }
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function osHostname() { try { return navigator.platform || '电脑'; } catch (e) { return '电脑'; } }
+    let lanSyncScheduled = false;
+    let lanRunning = false;
+    function syncLanLibrarySoon() {
+      if (!lanRunning || lanSyncScheduled) return;
+      lanSyncScheduled = true;
+      setTimeout(() => {
+        lanSyncScheduled = false;
+        if (!lanRunning) return;
+        try { electronAPI.lanSyncLibrary(buildLanTracks()); } catch (e) { /* ignore */ }
+      }, 2500);
+    }
+    setInterval(() => { if (lanRunning) { try { electronAPI.lanSyncLibrary(buildLanTracks()); } catch (e) {} } }, 10000);
+    async function refreshLanUI() {
+      const sw = $('lan-enabled'), nameInput = $('lan-name'), box = $('lan-status');
+      if (!sw) return;
+      let st;
+      try { st = await electronAPI.lanGetStatus(); } catch (e) { box.textContent = '当前版本不支持局域网功能'; return; }
+      const wasRunning = lanRunning;
+      lanRunning = !!st.running;
+      sw.checked = !!st.running;
+      if (!nameInput.value) nameInput.value = st.name || '';
+      if (st.running) {
+        const ips = (st.ips && st.ips.length ? st.ips : (st.preferredIP ? [st.preferredIP] : []));
+        box.innerHTML =
+          '<span style="color:var(--accent);font-weight:600;">● 共享中</span> · 已共享 ' + st.count + ' 首歌曲<br>' +
+          '电脑地址：' + (ips.length ? ips.map((ip) => 'http://' + ip + ':' + st.port).join('　') : '（未检测到局域网 IP）') + '<br>' +
+          '<span style="color:var(--text-muted);">手机端打开「局域网」即可看到设备「' + escHtml(st.name) + '」，首次连接需输入配对码</span>';
+      } else {
+        box.textContent = '已关闭。开启后，同一 WiFi 下的手机才能发现这台电脑。';
+      }
+      renderLanPair(st);
+      if (lanRunning && !wasRunning) syncLanLibrarySoon();
+    }
+    function renderLanPair(st) {
+      const pinBox = $('lan-pin'), clientsBox = $('lan-clients');
+      if (!pinBox) return;
+      pinBox.textContent = st.running && st.pin ? st.pin : '------';
+      const clients = (st.running && Array.isArray(st.clients)) ? st.clients : [];
+      if (!clients.length) { clientsBox.innerHTML = '<span style="font-size:12px;color:var(--text-muted);">暂无已配对设备</span>'; return; }
+      clientsBox.innerHTML =
+        '<div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">已配对 ' + clients.length + ' 台设备：</div>' +
+        clients.map((c) =>
+          '<div style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;font-size:13px;">' +
+          '<span>' + escHtml(c.name) + '</span>' +
+          '<button class="fm-btn lan-unpair" data-id="' + escHtml(c.id) + '" style="padding:3px 10px;font-size:12px;">解除</button>' +
+          '</div>').join('');
+      clientsBox.querySelectorAll('.lan-unpair').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await electronAPI.lanUnpair(btn.dataset.id);
+          refreshLanUI();
+        });
+      });
+    }
+    const lanPeerTokens = (() => {
+      try { return JSON.parse(localStorage.getItem('msp_lan_peer_tokens') || '{}'); }
+      catch (e) { return {}; }
+    })();
+    function saveLanPeerTokens() {
+      try { localStorage.setItem('msp_lan_peer_tokens', JSON.stringify(lanPeerTokens)); } catch (e) {}
+    }
+    function peerKey(p) { return p.ip + ':' + p.port; }
+    function peerBase(p) { return 'http://' + p.ip + ':' + p.port; }
+    async function peerApi(p, apiPath) {
+      return electronAPI.lanPeerRequest({ base: peerBase(p), path: apiPath, token: lanPeerTokens[peerKey(p)] || '' });
+    }
+    async function pairPhone(p) {
+      const pin = String(prompt('输入手机「局域网 → 本机共享」屏幕上显示的 6 位配对码：') || '').trim();
+      if (!/^\d{6}$/.test(pin)) { if (pin) alert('请输入 6 位数字配对码'); return false; }
+      const r = await electronAPI.lanPeerRequest({
+        base: peerBase(p), method: 'POST', path: '/api/pair',
+        body: { pin, device: osHostname() },
+      });
+      if (r.status === 200 && r.data && r.data.token) {
+        lanPeerTokens[peerKey(p)] = r.data.token;
+        saveLanPeerTokens();
+        return true;
+      }
+      alert(r.status === 403 ? '配对码不正确' : ('配对失败（' + (r.status || r.error || '无响应') + '）'));
+      return false;
+    }
+    let lanPeersSig = '';
+    async function renderLanPeers() {
+      const box = $('lan-peers');
+      if (!box) return;
+      let peers = [];
+      try { peers = await electronAPI.lanGetPeers(); } catch (e) { return; }
+      peers = (peers || []).filter((x) => x.kind === 'mobile');
+      const sig = peers.map((x) => peerKey(x) + ':' + x.count + ':' + x.name).join('|');
+      if (sig === lanPeersSig) return;
+      lanPeersSig = sig;
+      if (!peers.length) { box.textContent = '暂无在线设备（需先开启本机共享以监听发现广播）'; return; }
+      box.innerHTML = peers.map((x) => {
+        const k = peerKey(x);
+        const paired = lanPeerTokens[k];
+        return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;font-size:13px;">' +
+          '<span><b>' + escHtml(x.name || '手机') + '</b> · ' + escHtml(k) + ' · ' + (x.count || 0) + ' 首' + (paired ? ' · <span style="color:var(--accent);">已配对</span>' : '') + '</span>' +
+          '<button class="fm-btn lan-pair-btn" data-key="' + escHtml(k) + '" style="padding:4px 12px;font-size:12px;">' + (paired ? '刷新配对' : '配对') + '</button></div>';
+      }).join('');
+      box.querySelectorAll('.lan-pair-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const x = peers.find((pp) => peerKey(pp) === btn.dataset.key);
+          if (x && await pairPhone(x)) { lanPeerTokens[peerKey(x)] = lanPeerTokens[peerKey(x)]; saveLanPeerTokens(); renderLanPeers(); }
+        });
+      });
+    }
+    let lanPeersTimer = null;
+    function startLanPeersPoll() {
+      stopLanPeersPoll();
+      renderLanPeers();
+      lanPeersTimer = setInterval(() => {
+        if ($('sub-lan') && $('sub-lan').style.display !== 'none' && lanRunning) renderLanPeers();
+      }, 3000);
+    }
+    function stopLanPeersPoll() { if (lanPeersTimer) { clearInterval(lanPeersTimer); lanPeersTimer = null; } }
+    function initLanSettings() {
+      const sw = $('lan-enabled'), nameInput = $('lan-name');
+      if (!sw || sw._lanBound) return;
+      sw._lanBound = true;
+      sw.addEventListener('change', async () => {
+        const r = await electronAPI.lanSet({ enabled: sw.checked, name: nameInput.value.trim() });
+        if (!r || !r.ok) {
+          alert('局域网服务启动失败：' + (r && r.error ? r.error : '未知错误'));
+          sw.checked = false;
+        }
+        await refreshLanUI();
+        if (sw.checked) syncLanLibrarySoon();
+      });
+      nameInput.addEventListener('change', async () => {
+        await electronAPI.lanSet({ name: nameInput.value.trim() });
+        await refreshLanUI();
+      });
+      const regen = $('lan-pin-regen');
+      if (regen) regen.addEventListener('click', async () => {
+        await electronAPI.lanRegenPin();
+        await refreshLanUI();
+      });
+    }
+    initLanSettings();
+    refreshLanUI();
+
+
     if (electronAPI.onServerCacheProgress) {
       const cacheDoneOnce = new Set();
       electronAPI.onServerCacheProgress((d) => {
@@ -8490,6 +8871,8 @@ import { scoreMvResults } from '../lib/match.mjs';
 
     // 设置左侧标签栏：点击切换右侧详情
     $('menu-dirs').addEventListener('click', () => showSettingsSub('dirs'));
+    const menuLan = $('menu-lan');
+    if (menuLan) menuLan.addEventListener('click', () => showSettingsSub('lan'));
     $('menu-preview').addEventListener('click', () => showSettingsSub('preview'));
     $('menu-playback').addEventListener('click', () => showSettingsSub('playback'));
     $('menu-theme').addEventListener('click', () => showSettingsSub('theme'));

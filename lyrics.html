@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';">
+  <title>桌面歌词</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+    body {
+      font-family: 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+    }
+    /* 歌词区：完全透明，仅保留文字与阴影；点击/拖动由脚本处理 */
+    #stage {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 8px 24px 46px;
+      transition: transform 0.22s cubic-bezier(0.2, 0, 0.2, 1);
+      cursor: default;
+    }
+    body.toolbar-open #stage { transform: translateY(-24px); }
+    body.align-left #stage { align-items: flex-start; padding-left: 34px; }
+    .line {
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: center;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 3px rgba(0, 0, 0, 0.35);
+    }
+    body.align-left .line { text-align: left; }
+    #cur {
+      font-size: 38px;
+      font-weight: 800;
+      line-height: 1.25;
+      color: #ffc078;
+      letter-spacing: 0.5px;
+    }
+    #cur.in { animation: lyricIn 0.28s cubic-bezier(0.2, 0, 0.2, 1) both; }
+    @keyframes lyricIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); filter: blur(2px); }
+      to { opacity: 1; transform: none; filter: none; }
+    }
+    #trans { font-size: 14px; color: rgba(255, 255, 255, 0.9); }
+    #next { font-size: 13px; color: rgba(255, 255, 255, 0.5); margin-top: 2px; }
+    #empty { font-size: 15px; color: rgba(255, 255, 255, 0.5); letter-spacing: 2px; }
+    body.paused #cur { color: rgba(255, 255, 255, 0.75); }
+
+    /* 底部工具栏：点击歌词区域展开，再次点击或失焦收起 */
+    #toolbar {
+      position: absolute;
+      left: 50%;
+      bottom: 8px;
+      height: 42px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px;
+      border-radius: 12px;
+      background: rgba(26, 26, 30, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 10px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      white-space: nowrap;
+      max-width: calc(100% - 16px);
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+    #toolbar::-webkit-scrollbar { display: none; }
+    #toolbar.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+    .tb-btn {
+      height: 28px;
+      min-width: 26px;
+      padding: 0 5px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: #dcdce0;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.12s ease, color 0.12s ease;
+      flex: none;
+    }
+    .tb-btn:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
+    .tb-btn.active { color: #ffc078; background: rgba(255, 255, 255, 0.10); }
+    .tb-btn svg { width: 15px; height: 15px; }
+    .tb-group {
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      padding-left: 5px;
+      margin-left: 1px;
+      border-left: 1px solid rgba(255, 255, 255, 0.10);
+      flex: none;
+    }
+    .tb-group:first-child { border-left: none; padding-left: 0; margin-left: 0; }
+    .tb-val {
+      min-width: 36px;
+      text-align: center;
+      font-size: 11px;
+      color: #cfcfd4;
+      font-variant-numeric: tabular-nums;
+    }
+    .tb-label { font-size: 11px; color: #9a9aa0; margin: 0 2px; }
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: none;
+      background: var(--c);
+      cursor: pointer;
+      margin: 0 2px;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+      flex: none;
+    }
+    .swatch.active { box-shadow: 0 0 0 2px #fff, 0 0 0 3px rgba(0, 0, 0, 0.4); }
+    .tb-close:hover { background: #e81123; color: #fff; }
+    body.playing #ico-play { display: none; }
+    body:not(.playing) #ico-pause { display: none; }
+    body.locked #stage { cursor: default; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="cur" class="line"></div>
+    <div id="trans" class="line"></div>
+    <div id="next" class="line"></div>
+    <div id="empty">桌面歌词</div>
+  </div>
+
+  <div id="toolbar">
+    <button class="tb-btn" id="tb-play" title="播放 / 暂停" type="button">
+      <svg id="ico-play" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20"/></svg>
+      <svg id="ico-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+    </button>
+
+    <div class="tb-group">
+      <button class="tb-btn" data-act="fs-" title="减小歌词字号" type="button">−</button>
+      <span class="tb-val" id="fs-val">38px</span>
+      <button class="tb-btn" data-act="fs+" title="增大歌词字号" type="button">+</button>
+    </div>
+
+    <div class="tb-group">
+      <span class="tb-label">译</span>
+      <button class="tb-btn" data-act="ts-" title="减小翻译字号" type="button">−</button>
+      <span class="tb-val" id="ts-val">14px</span>
+      <button class="tb-btn" data-act="ts+" title="增大翻译字号" type="button">+</button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn" data-act="op-" title="降低不透明度" type="button">−</button>
+      <span class="tb-val" id="op-val">100%</span>
+      <button class="tb-btn" data-act="op+" title="提高不透明度" type="button">+</button>
+    </div>
+
+    <div class="tb-group" id="swatches">
+      <button class="swatch" style="--c:#ffffff" data-color="#ffffff" title="白色" type="button"></button>
+      <button class="swatch" style="--c:#ffe066" data-color="#ffe066" title="黄色" type="button"></button>
+      <button class="swatch" style="--c:#ffc078" data-color="#ffc078" title="橙色" type="button"></button>
+      <button class="swatch" style="--c:#ff8fb1" data-color="#ff8fb1" title="粉色" type="button"></button>
+      <button class="swatch" style="--c:#7cc7ff" data-color="#7cc7ff" title="蓝色" type="button"></button>
+      <button class="swatch" style="--c:#9be59b" data-color="#9be59b" title="绿色" type="button"></button>
+      <button class="swatch" style="--c:#c7a4ff" data-color="#c7a4ff" title="紫色" type="button"></button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn" id="tb-align" title="切换对齐方式" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+      </button>
+      <button class="tb-btn" id="tb-reset" title="恢复默认样式" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+      </button>
+      <button class="tb-btn" id="tb-lock" title="锁定位置" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </button>
+      <button class="tb-btn tb-close" id="tb-close" title="关闭桌面歌词" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    const stage = document.getElementById('stage');
+    const elCur = document.getElementById('cur');
+    const elTrans = document.getElementById('trans');
+    const elNext = document.getElementById('next');
+    const elEmpty = document.getElementById('empty');
+    const toolbar = document.getElementById('toolbar');
+    const fsVal = document.getElementById('fs-val');
+    const tsVal = document.getElementById('ts-val');
+    const opVal = document.getElementById('op-val');
+    const btnLock = document.getElementById('tb-lock');
+    const btnAlign = document.getElementById('tb-align');
+    const swatches = Array.from(document.querySelectorAll('.swatch'));
+
+    const DEFAULTS = { fs: 38, ts: 14, op: 100, color: '#ffc078', align: 'center', locked: false };
+    const prefs = Object.assign({}, DEFAULTS);
+    try { Object.assign(prefs, JSON.parse(localStorage.getItem('msp-desktop-lyric-prefs') || '{}')); } catch { /* ignore */ }
+
+    function savePrefs() {
+      try { localStorage.setItem('msp-desktop-lyric-prefs', JSON.stringify(prefs)); } catch { /* ignore */ }
+    }
+
+    function applyPrefs() {
+      elCur.style.fontSize = prefs.fs + 'px';
+      elTrans.style.fontSize = prefs.ts + 'px';
+      elCur.style.color = prefs.color;
+      stage.style.opacity = String(prefs.op / 100);
+      fsVal.textContent = prefs.fs + 'px';
+      tsVal.textContent = prefs.ts + 'px';
+      opVal.textContent = prefs.op + '%';
+      document.body.classList.toggle('align-left', prefs.align === 'left');
+      document.body.classList.toggle('locked', !!prefs.locked);
+      btnLock.classList.toggle('active', !!prefs.locked);
+      btnLock.title = prefs.locked ? '解除位置锁定' : '锁定位置';
+      btnAlign.classList.toggle('active', prefs.align === 'left');
+      swatches.forEach((s) => s.classList.toggle('active', s.dataset.color === prefs.color));
+    }
+
+    function setPref(key, value) {
+      prefs[key] = value;
+      savePrefs();
+      applyPrefs();
+    }
+
+    let lastCur = null;
+    function applyData(data) {
+      const d = data || {};
+      const cur = d.cur || '';
+      const trans = d.trans || '';
+      const next = d.next || '';
+      if (cur !== lastCur) {
+        lastCur = cur;
+        elCur.classList.remove('in');
+        void elCur.offsetWidth;
+        if (cur) elCur.classList.add('in');
+      }
+      elCur.textContent = cur;
+      elTrans.textContent = trans;
+      elTrans.style.display = trans ? '' : 'none';
+      elNext.textContent = next;
+      elNext.style.display = next ? '' : 'none';
+      elEmpty.style.display = cur ? 'none' : '';
+      document.body.classList.toggle('paused', d.playing === false);
+      document.body.classList.toggle('playing', d.playing === true);
+    }
+
+    // ── 工具栏展开 / 收起 ──
+    let toolbarOpen = false;
+    function setToolbar(open) {
+      toolbarOpen = !!open;
+      toolbar.classList.toggle('show', toolbarOpen);
+      document.body.classList.toggle('toolbar-open', toolbarOpen);
+    }
+
+    // ── 歌词区域：拖动移动窗口；未移动则视为点击，切换工具栏 ──
+    // 用“按下时的窗口位置 + 指针屏幕位移”计算目标位置，位置只由指针绝对坐标决定，
+    // 窗口移动不会反过来影响下一次计算，因此不会产生持续漂移。
+    let press = false;
+    let dragging = false;
+    let dragDistance = 0;
+    let startScreenX = 0;
+    let startScreenY = 0;
+    let startWinX = 0;
+    let startWinY = 0;
+    let dragRaf = 0;
+    let pendingTarget = null;
+
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      press = true;
+      dragging = false;
+      dragDistance = 0;
+      startScreenX = e.screenX;
+      startScreenY = e.screenY;
+      startWinX = window.screenX;
+      startWinY = window.screenY;
+      try { stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      e.preventDefault();
+    });
+
+    stage.addEventListener('pointermove', (e) => {
+      if (!press) return;
+      const dx = e.screenX - startScreenX;
+      const dy = e.screenY - startScreenY;
+      dragDistance = Math.max(dragDistance, Math.hypot(dx, dy));
+      if (prefs.locked || dragDistance < 3) return;
+      dragging = true;
+      pendingTarget = { x: startWinX + dx, y: startWinY + dy };
+      if (!dragRaf) {
+        dragRaf = requestAnimationFrame(() => {
+          dragRaf = 0;
+          if (pendingTarget && window.desktopLyric) {
+            window.desktopLyric.dragMove(pendingTarget.x, pendingTarget.y);
+          }
+        });
+      }
+    });
+
+    function endPress(clickable) {
+      if (!press) return;
+      press = false;
+      const moved = dragDistance;
+      dragDistance = 0;
+      dragging = false;
+      pendingTarget = null;
+      if (clickable && moved < 4) setToolbar(!toolbarOpen);
+    }
+
+    stage.addEventListener('pointerup', () => endPress(true));
+    stage.addEventListener('pointercancel', () => endPress(false));
+    stage.addEventListener('lostpointercapture', () => endPress(false));
+
+    // 点击屏幕其他区域（窗口失焦）→ 收起工具栏
+    window.addEventListener('blur', () => {
+      endPress(false);
+      setToolbar(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setToolbar(false);
+    });
+
+    // ── 工具栏按钮 ──
+    document.getElementById('tb-play').addEventListener('click', () => {
+      if (window.desktopLyric) window.desktopLyric.command('toggle-play');
+    });
+    document.getElementById('tb-close').addEventListener('click', () => {
+      if (window.desktopLyric) window.desktopLyric.close();
+    });
+    document.getElementById('tb-reset').addEventListener('click', () => {
+      Object.assign(prefs, DEFAULTS);
+      savePrefs();
+      applyPrefs();
+    });
+    btnLock.addEventListener('click', () => setPref('locked', !prefs.locked));
+    btnAlign.addEventListener('click', () => setPref('align', prefs.align === 'left' ? 'center' : 'left'));
+    swatches.forEach((s) => s.addEventListener('click', () => setPref('color', s.dataset.color)));
+
+    toolbar.querySelectorAll('.tb-btn[data-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.act;
+        if (act === 'fs-') setPref('fs', Math.max(20, prefs.fs - 2));
+        else if (act === 'fs+') setPref('fs', Math.min(64, prefs.fs + 2));
+        else if (act === 'ts-') setPref('ts', Math.max(10, prefs.ts - 1));
+        else if (act === 'ts+') setPref('ts', Math.min(30, prefs.ts + 1));
+        else if (act === 'op-') setPref('op', Math.max(40, prefs.op - 10));
+        else if (act === 'op+') setPref('op', Math.min(100, prefs.op + 10));
+      });
+    });
+
+    applyPrefs();
+    if (window.desktopLyric) window.desktopLyric.onData(applyData);
+  </script>
+</body>
+</html>

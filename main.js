@@ -8,7 +8,7 @@
  *    全部歌词统一转换为简体中文，优先带简体翻译
  */
 
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Tray, Menu, nativeImage, protocol, net, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Tray, Menu, nativeImage, protocol, net, session, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -37,6 +37,7 @@ function engineDebugLog(msg) {
   try { fs.appendFileSync(path.join(app.getPath('userData'), 'engine-debug.log'), '[' + new Date().toISOString() + '] ' + msg + '\n'); } catch {}
 }
 const libraryDb = require('./db');
+const lanServer = require('./lan-server');
 const pluginHost = require('./plugin-host').host;
 const updateState = require('./update-state');
 
@@ -302,6 +303,369 @@ function registerMspLoginIpc() {
   ipcMain.handle('msp-login:boot', () => ({ hasSession: !!getActiveMspSession() }));
   // 在文件管理器中显示文件
   ipcMain.handle('reveal-path', (_e, p) => { try { shell.showItemInFolder(String(p || '')); return { ok: true }; } catch { return { ok: false }; } });
+function lanConfigPath() {
+  return path.join(app.getPath('userData'), 'lan-config.json');
+}
+function lanPairedPath() {
+  return path.join(app.getPath('userData'), 'lan-paired.json');
+}
+function lanServerHooks() {
+  return {
+    // 按需读内嵌封面（返回 {format, dataBase64}）
+    readCover: async (filePath) => {
+      const dataUrl = await MusicMetaFetcher.readCover(filePath);
+      if (!dataUrl) return null;
+      const m = /^data:([^;,]+);base64,(.*)$/s.exec(dataUrl);
+      return m ? { format: m[1], dataBase64: m[2] } : null;
+    },
+    // 侧车歌词（带时间轴原文）
+    readLrc: (filePath) => {
+
+      const lrc = MusicMetaFetcher.readLocalLRC(filePath);
+      return lrc ? lrc.syncedLyrics : null;
+    },
+  };
+}
+/** 启动参数（带持久化配对码与已配对设备表）；首次启动生成的 pin 回写配置 */
+async function startLanWithConfig(cfg) {
+  const r = await lanServer.start({
+    name: cfg.name || undefined,
+    pin: cfg.pin || undefined,
+    pairedFile: lanPairedPath(),
+    hooks: lanServerHooks(),
+  });
+  if (r.pin && r.pin !== cfg.pin) {
+    cfg.pin = r.pin;
+    writeLanConfig(cfg);
+  }
+  return r;
+}
+function readLanConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(lanConfigPath(), 'utf-8'));
+  } catch (e) { return { enabled: false, name: '' }; }
+}
+function writeLanConfig(cfg) {
+  try { fs.writeFileSync(lanConfigPath(), JSON.stringify(cfg, null, 2), 'utf-8'); }
+  catch (e) { console.warn('[LAN] 配置写入失败:', e.message); }
+}
+
+ipcMain.handle('lan:get-status', () => lanServer.getStatus(readLanConfig()));
+
+/** 开关局域网服务：{ enabled:boolean, name?:string } */
+ipcMain.handle('lan:set', async (_event, opts) => {
+  const cfg = readLanConfig();
+  if (typeof opts.name === 'string') cfg.name = opts.name.trim().slice(0, 40);
+  if (typeof opts.enabled === 'boolean') cfg.enabled = opts.enabled;
+  writeLanConfig(cfg);
+  try {
+    if (cfg.enabled && !lanServer.isRunning()) {
+      const r = await startLanWithConfig(cfg);
+      return { ok: true, ...r };
+    }
+    if (!cfg.enabled && lanServer.isRunning()) lanServer.stop();
+    if (cfg.enabled && cfg.name) lanServer.setName(cfg.name);
+    return { ok: true, ...lanServer.getStatus(cfg) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+/** 更换配对码（不影响已配对设备） */
+ipcMain.handle('lan:regen-pin', () => {
+  const pin = lanServer.regenPin();
+  if (pin) {
+    const cfg = readLanConfig();
+    cfg.pin = pin;
+    writeLanConfig(cfg);
+  }
+  return pin;
+});
+
+/** 解除已配对设备（id 为 token 前 8 位） */
+ipcMain.handle('lan:unpair', (_e, id) => lanServer.unpair(String(id || '')));
+
+/** 附近的手机共享端（需本机共享已开启，UDP 发现套接字才在监听） */
+ipcMain.handle('lan:get-peers', () => lanServer.getPeers());
+
+/**
+ * 代渲染端请求手机共享端（规避渲染端 CSP/CORS；音频流与封面仍由标签直连）
+ * {base, method?, path, body?, token?} → {status, data}
+ */
+ipcMain.handle('lan:peer-request', async (_e, req) => {
+  try {
+    if (!req || !req.base || !req.path) return { status: 0, error: 'bad args' };
+    const url = req.base.replace(/\/+$/, '') + req.path;
+    const headers = { Accept: 'application/json, text/plain, */*' };
+    if (req.token) headers['X-MSP-Token'] = req.token;
+    const resp = await axios({
+      url,
+      method: req.method || 'GET',
+      headers,
+      data: req.body || undefined,
+      timeout: 8000,
+      validateStatus: () => true,
+    });
+    return { status: resp.status, data: resp.data };
+  } catch (e) {
+    return { status: 0, error: e.message };
+  }
+});
+
+/** 渲染端全量同步本地曲库（仅物理文件，CUE 虚拟轨请过滤） */
+ipcMain.on('lan:sync-library', (_event, tracks) => {
+  if (lanServer.isRunning()) lanServer.setLibrary(tracks);
+});
+
+
+let lyricWindow = null;
+let lastLyricPayload = null;
+let lyricBoundsTimer = null;
+let lyricFixedWidth = 900;
+let lyricFixedHeight = 200;
+
+function lyricBoundsPath() {
+  return path.join(app.getPath('userData'), 'desktop-lyric-bounds.json');
+}
+
+function readLyricBounds() {
+  try {
+    const p = lyricBoundsPath();
+    if (fs.existsSync(p)) {
+      const b = JSON.parse(fs.readFileSync(p, 'utf8'));
+      // 只恢复位置；尺寸固定，避免历史异常尺寸把窗口撑出屏幕
+      if (b && Number.isFinite(b.x) && Number.isFinite(b.y)) return { x: b.x, y: b.y };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function saveLyricBounds() {
+  if (!lyricWindow || lyricWindow.isDestroyed()) return;
+  try {
+    fs.writeFileSync(lyricBoundsPath(), JSON.stringify(lyricWindow.getBounds()));
+  } catch { /* ignore */ }
+}
+
+function isLyricWindowOpen() {
+  return !!lyricWindow && !lyricWindow.isDestroyed();
+}
+
+function broadcastLyricState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop-lyric:state', isLyricWindowOpen());
+  }
+}
+
+function createLyricWindow() {
+  if (isLyricWindowOpen()) return lyricWindow;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(900, Math.max(600, wa.width - 120));
+  const height = 200;
+  let x = wa.x + Math.round((wa.width - width) / 2);
+  let y = wa.y + wa.height - height - 72;
+  const saved = readLyricBounds();
+  if (saved) {
+    // 上次位置若已基本移出屏幕（例如旧版本拖动异常），回到默认位置
+    const onScreen = saved.x + width > wa.x + 80 &&
+      saved.x < wa.x + wa.width - 80 &&
+      saved.y + height > wa.y + 40 &&
+      saved.y < wa.y + wa.height - 40;
+    if (onScreen) {
+      x = Math.min(Math.max(saved.x, wa.x), wa.x + wa.width - width);
+      y = Math.min(Math.max(saved.y, wa.y), wa.y + wa.height - height);
+    }
+  }
+  lyricFixedWidth = width;
+  lyricFixedHeight = height;
+  const bounds = { x, y, width, height };
+  lyricWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    roundedCorners: false,
+    thickFrame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    title: '桌面歌词',
+    webPreferences: {
+      preload: path.join(__dirname, 'lyrics-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  lyricWindow.setMenu(null);
+  lyricWindow.setHasShadow(false);
+  lyricWindow.setBackgroundColor('#00000000');
+  lyricWindow.setAlwaysOnTop(true, 'screen-saver');
+  try { lyricWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+  lyricWindow.loadFile('lyrics.html');
+  lyricWindow.once('ready-to-show', () => {
+    if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.showInactive();
+  });
+  lyricWindow.webContents.on('did-finish-load', () => {
+    if (isLyricWindowOpen() && lastLyricPayload) {
+      lyricWindow.webContents.send('desktop-lyric:data', lastLyricPayload);
+    }
+  });
+  lyricWindow.on('moved', () => {
+    clearTimeout(lyricBoundsTimer);
+    lyricBoundsTimer = setTimeout(saveLyricBounds, 400);
+  });
+  lyricWindow.on('close', () => saveLyricBounds());
+  lyricWindow.on('closed', () => {
+    lyricWindow = null;
+    broadcastLyricState();
+  });
+  broadcastLyricState();
+  return lyricWindow;
+}
+
+ipcMain.handle('desktop-lyric:toggle', () => {
+  if (isLyricWindowOpen()) {
+    lyricWindow.close();
+    return { open: false };
+  }
+  createLyricWindow();
+  return { open: true };
+});
+
+ipcMain.handle('desktop-lyric:is-open', () => isLyricWindowOpen());
+
+ipcMain.on('desktop-lyric:update', (_e, data) => {
+  lastLyricPayload = data || null;
+  if (isLyricWindowOpen()) {
+    lyricWindow.webContents.send('desktop-lyric:data', lastLyricPayload);
+  }
+});
+
+ipcMain.on('desktop-lyric:close', () => {
+  if (isLyricWindowOpen()) lyricWindow.close();
+});
+
+// 桌面歌词拖动：渲染进程根据指针的屏幕坐标计算目标位置，主进程按固定宽高移动。
+// 不使用“轮询光标 + 相对移动”，避免窗口移动反过来影响光标坐标导致漂移；
+// 同时始终显式带上固定宽高，防止透明无边框窗口在 Windows 上累积尺寸偏差。
+ipcMain.on('desktop-lyric:drag-move', (_e, x, y) => {
+  if (!isLyricWindowOpen() || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const nx = Math.min(Math.max(x, wa.x - lyricFixedWidth + 100), wa.x + wa.width - 100);
+  const ny = Math.min(Math.max(y, wa.y), wa.y + wa.height - 40);
+  lyricWindow.setBounds({
+    x: Math.round(nx),
+    y: Math.round(ny),
+    width: lyricFixedWidth,
+    height: lyricFixedHeight,
+  });
+});
+
+// ============================================================
+// 迷你播放器（主界面隐藏到托盘时使用）
+// ============================================================
+
+let miniWindow = null;
+let miniPayload = null;
+let miniPinned = false;
+
+function createMiniWindow() {
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.show();
+    miniWindow.focus();
+    return miniWindow;
+  }
+  const wa = screen.getPrimaryDisplay().workArea;
+  const width = 340;
+  const height = 118;
+  miniWindow = new BrowserWindow({
+    width,
+    height,
+    x: wa.x + wa.width - width - 24,
+    y: wa.y + wa.height - height - 24,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: '迷你播放器',
+    backgroundColor: '#1B1A18',
+    webPreferences: {
+      preload: path.join(__dirname, 'mini-preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  miniWindow.setMenu(null);
+  miniWindow.setAlwaysOnTop(!!miniPinned);
+  miniWindow.loadFile('mini.html');
+  miniWindow.once('ready-to-show', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.show();
+  });
+  miniWindow.webContents.on('did-finish-load', () => {
+    if (miniWindow && !miniWindow.isDestroyed() && miniPayload) {
+      miniWindow.webContents.send('mini-player:data', miniPayload);
+    }
+  });
+  miniWindow.webContents.on('did-fail-load', () => {
+    // 加载失败时关闭迷你窗口，触发主界面恢复，避免两个窗口都不可见
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+  });
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+    if (!isQuiting) showMainWindow();
+  });
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  return miniWindow;
+}
+
+ipcMain.handle('mini-player:open', () => {
+  try {
+    createMiniWindow();
+    return { open: true };
+  } catch (e) {
+    console.warn('[mini] 打开失败:', e.message);
+    showMainWindow();
+    return { open: false };
+  }
+});
+
+ipcMain.on('mini-player:close', () => {
+  if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+});
+
+ipcMain.on('mini-player:update', (_e, data) => {
+  miniPayload = data || null;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('mini-player:data', miniPayload);
+  }
+});
+
+ipcMain.on('mini-player:command', (_e, cmd) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mini-player:command', cmd);
+  }
+});
+
+ipcMain.on('mini-player:seek', (_e, ratio) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mini-player:seek', ratio);
+  }
+});
+
+// 迷你播放器置顶开关
+ipcMain.handle('mini-player:get-pinned', () => !!miniPinned);
+ipcMain.on('mini-player:set-pinned', (_e, v) => { miniPinned = !!v; if (miniWindow && !miniWindow.isDestroyed()) miniWindow.setAlwaysOnTop(!!miniPinned); });
+
   // ── 服务器曲目本地缓存：下载到 userData/server-cache/，完成后按本地文件播放（走引擎）──
   const serverCacheDir = path.join(app.getPath('userData'), 'server-cache');
   const cacheDownloading = new Set();
@@ -485,6 +849,16 @@ function registerMspLoginIpc() {
   });
 }
 registerMspLoginIpc();
+
+// 局域网互通：若上次开启则自动启动（手机端无需等待界面操作即可发现电脑）
+app.whenReady().then(() => {
+  try {
+    const lanCfg = JSON.parse(fs.readFileSync(lanConfigPath(), 'utf-8'));
+    if (lanCfg && lanCfg.enabled) {
+      startLanWithConfig(lanCfg).catch((e) => console.warn('[LAN] 自启动失败:', e.message));
+    }
+  } catch { /* 首次运行无配置 */ }
+});
 
 // 恢复用户上次选择的音频引擎（重启后保持 自研 Rust / mpv 选择）
 app.whenReady().then(() => {

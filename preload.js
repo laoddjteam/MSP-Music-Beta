@@ -92,6 +92,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onMspSessionChanged: (cb) => ipcRenderer.on('msp-session-changed', () => cb()),
   /** MSP API 代理：{ path, method?, body? } → { status, data }，自动带 token + 刷新 */
   mspRequest: (req) => ipcRenderer.invoke('msp-request', req),
+  /** 桌面歌词窗口 */
+  desktopLyricIsOpen: () => ipcRenderer.invoke('desktop-lyric:is-open'),
+  desktopLyricToggle: () => ipcRenderer.invoke('desktop-lyric:toggle'),
+  desktopLyricUpdate: (data) => ipcRenderer.send('desktop-lyric:update', data),
+  desktopLyricClose: () => ipcRenderer.send('desktop-lyric:close', null),
+  onDesktopLyricState: (cb) => ipcRenderer.on('desktop-lyric:state', (_e, open) => { try { cb(open); } catch { /* ignore */ } }),
+  /** 迷你播放器 */
+  openMiniPlayer: () => ipcRenderer.invoke('mini-player:open'),
+  miniPlayerUpdate: (data) => ipcRenderer.send('mini-player:update', data),
+  onMiniPlayerCommand: (cb) => ipcRenderer.on('mini-player:command', (_e, cmd) => { try { cb(cmd); } catch { /* ignore */ } }),
+  onMiniPlayerSeek: (cb) => ipcRenderer.on('mini-player:seek', (_e, ratio) => { try { cb(ratio); } catch { /* ignore */ } }),
+  /** 局域网互通 */
+  lanGetStatus: () => ipcRenderer.invoke('lan:get-status'),
+  lanSet: (opts) => ipcRenderer.invoke('lan:set', opts),
+  lanSyncLibrary: (tracks) => ipcRenderer.send('lan:sync-library', tracks),
+  lanRegenPin: () => ipcRenderer.invoke('lan:regen-pin'),
+  lanUnpair: (id) => ipcRenderer.invoke('lan:unpair', id),
+  lanGetPeers: () => ipcRenderer.invoke('lan:get-peers'),
+  lanPeerRequest: (req) => ipcRenderer.invoke('lan:peer-request', req),
+  /** 网易云歌手照片直抓（服务器无照片时的回退） */
+  artistPhoto: (name) => ipcRenderer.invoke('artist-photo', String(name || '')),
   /** 服务器曲目缓存：查询 / 后台下载 / 进度事件 */
   serverCacheLookup: (trackKey) => ipcRenderer.invoke('server-cache:lookup', String(trackKey || '')),
   serverCacheDownload: (payload) => ipcRenderer.send('server-cache:download', payload),
