@@ -10547,7 +10547,22 @@ import { scoreMvResults } from '../lib/match.mjs';
       updateCurrentFavUI();
       try {
         // 签名地址是相对路径（/api/v1/stream/...），必须拼接服务器 origin
-        const r = await electronAPI.mspRequest({ path: '/api/v1/stream/' + song.id + '/url', method: 'POST', body: { ttl: 21600 } });
+        const quality = mspServerBase.startsWith('https') ? 'auto' : 'original'; // 公网域名（隧道/反代）→ 智能转码；内网 IP → 原始无损
+        const r = await electronAPI.mspRequest({ path: '/api/v1/stream/' + song.id + '/url', method: 'POST', body: { ttl: 21600, quality } });
+        // 远程首播：服务器后台转码，就绪后提示（下次播放即流畅低延迟）
+        if (r.status === 200 && r.data && r.data.transcoding) {
+          const key = song.id, nm = song.name || '歌曲';
+          const poll = setInterval(async () => {
+            try {
+              const st = await electronAPI.mspRequest({ path: '/api/v1/stream/' + key + '/transcode-status' });
+              if (st.status === 200 && st.data && st.data.status === 'done') {
+                clearInterval(poll);
+                showToast && showToast('《' + nm + '》流畅版已就绪，下次播放秒开不卡');
+              }
+            } catch { /* ignore */ }
+          }, 5000);
+          setTimeout(() => clearInterval(poll), 600000); // 最多轮询 10 分钟
+        }
         if (token !== onlinePlaySeq) return;
         if (r.status !== 200 || !r.data || !r.data.url) {
           const em = (r.data && r.data.error && r.data.error.message) || '获取播放地址失败';
