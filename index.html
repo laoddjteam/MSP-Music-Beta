@@ -145,6 +145,14 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
             <span class="nav-text">歌手</span>
           </button>
+          <button class="btn-folder nav-btn" id="nav-server" title="服务器曲库">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
+              <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
+            </svg>
+            <span class="nav-text">服务器曲库</span>
+          </button>
           <button class="btn-folder nav-btn" id="nav-favorites" title="我的收藏">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
             <span class="nav-text">我的收藏</span>
@@ -483,6 +491,61 @@
           </div>
         </div>
       </main>
+
+      <!-- MSP 服务器曲库 -->
+      <main id="server-view" style="display: none;">
+        
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <h2>服务器曲库</h2>
+            <input id="server-search-input" class="fm-input" type="text" placeholder="搜索标题 / 歌手 / 专辑" style="width:200px;margin-left:10px;">
+            <span id="server-track-count" style="margin-left:8px;">—</span>
+            <button class="fm-btn" id="server-refresh-btn" type="button" style="margin-left:auto;">刷新</button>
+          </div>
+          <div id="server-not-connected" class="settings-card" style="display:none;">
+            <div class="settings-card-title">尚未连接 MSP 服务器</div>
+            <div class="settings-card-desc">请先在「设置 → 账号」底部连接你的 MSP 服务器，再回到这里浏览服务器曲库。</div>
+            <button class="fm-btn primary" id="server-go-account" type="button">去账号设置</button>
+          </div>
+          <div id="server-list"></div>
+        </div>
+      </main>
+
+      <!-- 歌手视图 -->
+      <main id="artists-view" style="display: none;">
+        <style>
+          .artists-layout { display:flex; gap:28px; align-items:flex-start; }
+          .artists-side { width:300px; flex-shrink:0; }
+          #artists-list { display:flex; flex-direction:column; gap:4px; margin-top:12px; }
+          .artist-row { display:flex; align-items:center; gap:12px; padding:8px 10px; border-radius:12px; cursor:pointer; transition:background .18s ease; }
+          .artist-row:hover { background:var(--surface-2); }
+          .artist-row.active { background:var(--surface-3); }
+          /* 壁纸模式：左侧歌手卡片改为柔和毛玻璃，透出壁纸 */
+          body.bg-active .artist-row {
+            background-color: rgba(var(--wp-veil-rgb), calc(var(--wp-veil-alpha, 0.68) * 0.45));
+            -webkit-backdrop-filter: blur(var(--wp-blur, 30px));
+            backdrop-filter: blur(var(--wp-blur, 30px));
+            --text: var(--wp-panel-text);
+            --text-2: var(--wp-panel-text-2);
+            --text-3: var(--wp-panel-text-3);
+          }
+          body.bg-active .artist-row:hover { background-color: var(--wp-glass-hover); }
+          body.bg-active .artist-row.active { background-color: var(--wp-glass); }
+          body.bg-active .artist-avatar,
+          body.bg-active .artist-hero-avatar {
+            background: rgba(var(--wp-veil-rgb), calc(var(--wp-veil-alpha, 0.68) * 0.35));
+            -webkit-backdrop-filter: blur(var(--wp-blur, 30px));
+            backdrop-filter: blur(var(--wp-blur, 30px));
+          }
+          .artist-row .artist-avatar { width:48px; height:48px; margin:0; box-shadow:none; flex-shrink:0; }
+          .artist-row-info { flex:1; min-width:0; }
+          .artist-row-name { font-weight:600; font-size:13.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+          .artist-row-meta { font-size:11.5px; color:var(--text-3); margin-top:2px; }
+          .artists-main { flex:1; min-width:0; }
+          .artist-avatar { width:92px; height:92px; border-radius:50%; overflow:hidden; margin:0 auto 10px; box-shadow:0 6px 22px rgba(0,0,0,.3); background:linear-gradient(135deg,var(--surface-3),var(--surface-4)); }
+          .artist-avatar img { width:100%; height:100%; object-fit:cover; }
+          .artist-hero { display:flex; align-items:center; gap:24px; padding:8px 0 22px; }
+
 
       <!-- 为你推荐视图 -->
       <main id="recommend-view" style="display: none;">
@@ -1078,6 +1141,13 @@
               </svg>
               <span>插件</span>
             </button>
+            <button class="settings-tab" id="menu-lan" data-tab="lan" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                <path d="M7.5 9.5l2 2 3-3.5"/><path d="M15 10l2.5 2.5"/>
+              </svg>
+              <span>局域网互通</span>
+            </button>
             <button class="settings-tab" id="menu-about" data-tab="about" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="10"/>
@@ -1414,6 +1484,56 @@
 
 
           <!-- 子页：账号（MSP 服务器 + 网易云 + B站登录） -->
+<!-- 子页：局域网互通 -->
+          <div class="sub-page" id="sub-lan" style="display: none;">
+            <div class="settings-card">
+              <div class="settings-card-title">手机访问本机曲库</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                开启后，同一 WiFi 下的手机版 MSP Music-Beta 可自动发现在线电脑，直接浏览、播放本机音乐，并把歌曲下载到手机。流量仅限局域网，不上传外网。
+              </div>
+              <div class="setting-row">
+                <span>开启局域网共享<span style="color: var(--text-muted); font-size: 12px; display: block;">开机后自动保持开启，直到手动关闭</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="lan-enabled" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>设备名称<span style="color: var(--text-muted); font-size: 12px; display: block;">手机端设备列表里显示的名字</span></span>
+                <div class="sr-right">
+                  <input type="text" id="lan-name" maxlength="40" placeholder="我的电脑"
+                    style="width:170px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:13px;outline:none;">
+                </div>
+              </div>
+              <div id="lan-status" style="font-size: 12.5px; margin-top: 12px; color: var(--text-muted); line-height: 1.9;"></div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">配对码</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                手机首次连接这台电脑时，需要在手机上输入下面的 6 位数字配对码；配对成功后会自动记住，无需重复输入。配对码只显示在本机屏幕上。
+              </div>
+              <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+                <div id="lan-pin" style="font-size:32px;font-weight:700;letter-spacing:10px;padding-left:10px;color:var(--accent);">------</div>
+                <button class="fm-btn" id="lan-pin-regen">换一个</button>
+              </div>
+              <div id="lan-clients" style="margin-top:12px;"></div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">附近的手机（双向互通）</div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">
+                在手机版「局域网」页开启「本机共享」后，这里会发现手机，输入手机屏幕上的配对码即可浏览、播放手机里的歌曲。
+              </div>
+              <div id="lan-peers" style="font-size:12.5px;color:var(--text-muted);">暂无在线设备（需先开启本机共享以监听发现广播）</div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">连接不上？</div>
+              <ul style="font-size: 12.5px; color: var(--text-muted); line-height: 1.9; padding-left: 18px; margin: 0;">
+                <li>手机与电脑必须连接同一个 WiFi / 路由器</li>
+                <li>Windows 首次开启会弹防火墙提示，请勾选「专用网络」并允许访问</li>
+                <li>部分路由器开启了「AP 隔离」，需在路由器管理页关闭，或在手机端手动输入电脑地址</li>
+                <li>公司 / 校园网络常限制设备互访，建议改用手机热点测试</li>
+              </ul>
+          </div>
+
           <div class="sub-page" id="sub-accounts" style="display: none;">
             <!-- MSP Music 服务器 -->
             <div class="settings-card">
@@ -1820,6 +1940,15 @@
         </button>
         <button class="ctrl-btn" id="ab-btn" title="AB 复读（依次设 A / B / 清除）">
           <svg viewBox="0 0 24 24" fill="currentColor"><text x="12" y="16" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">AB</text></svg>
+        </button>
+        <button class="ctrl-btn" id="desktop-lyric-btn" title="桌面歌词">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 7v5l3 3"/></svg>
+        </button>
+        <button class="ctrl-btn" id="mini-btn" title="迷你播放器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="14" rx="2"/>
+            <rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor" stroke="none"/>
+          </svg>
         </button>
       </div>
       <div id="bar-right">
