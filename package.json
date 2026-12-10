@@ -29,7 +29,7 @@
     "productName": "MSPMusic Beta",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release-12-08"
+      "output": "release-v26.12.10"
     },
     "files": [
       "main.js",
