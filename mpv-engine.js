@@ -16,7 +16,6 @@ const { spawn, spawnSync } = require('child_process');
 const net = require('net');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const { EventEmitter } = require('events');
 
 class MpvEngine extends EventEmitter {
@@ -31,10 +30,7 @@ class MpvEngine extends EventEmitter {
     this.props = {};
     this._pending = new Map();
     this._reqId = 0;
-    this.isWin = process.platform === 'win32';
     this.pipeName = `mspmusic-mpv-${process.pid}`;
-    /** Windows 为命名管道名；Linux/macOS 为 Unix Socket 绝对路径 */
-    this.ipcPath = path.join(os.tmpdir(), `${this.pipeName}.sock`);
     /** @type {string|null} 当前曲目路径 */
     this.currentFile = null;
     /** @type {string|null} 用户选择的 WASAPI 设备 id（null=自动） */
@@ -53,26 +49,14 @@ class MpvEngine extends EventEmitter {
     this.lowPower = false;
   }
 
-  /** 定位引擎可执行文件（打包后 extraResources 与开发目录双路径；Linux 回退系统 mpv） */
+  /** 定位引擎可执行文件（打包后 extraResources 与开发目录双路径） */
   findMpv() {
-    const exeName = this.isWin ? 'mpv.exe' : 'mpv';
     const candidates = [
-      process.env.MSP_MPV_PATH || null,
-      process.resourcesPath ? path.join(process.resourcesPath, 'bin', 'mpv', exeName) : null,
-      path.join(__dirname, 'bin', 'mpv', exeName),
+      process.resourcesPath ? path.join(process.resourcesPath, 'bin', 'mpv', 'mpv.exe') : null,
+      path.join(__dirname, 'bin', 'mpv', 'mpv.exe'),
     ].filter(Boolean);
-    // Linux/macOS：系统包管理器安装的 mpv
-    if (!this.isWin) candidates.push('/usr/bin/mpv', '/usr/local/bin/mpv', '/snap/bin/mpv');
     for (const p of candidates) {
       try { if (fs.existsSync(p)) return p; } catch { /* ignore */ }
-    }
-    // Linux：PATH 中查找 mpv
-    if (!this.isWin) {
-      try {
-        const r = spawnSync('which', ['mpv'], { encoding: 'utf8', timeout: 3000 });
-        const p = String(r.stdout || '').trim().split(/\r?\n/)[0];
-        if (p && fs.existsSync(p)) return p;
-      } catch { /* ignore */ }
     }
     return null;
   }
@@ -102,8 +86,11 @@ class MpvEngine extends EventEmitter {
       '--no-terminal',
       '--no-video',                 // 纯音频通路（不含内嵌封面轨）
       '--audio-display=no',         // 禁止解析/渲染内嵌封面图，减少解码与内存开销
+      '--ao=wasapi',
+      '--audio-exclusive=yes',      // WASAPI 独占
       '--audio-channels=auto',      // 按 DAC 支持的最大声道布局打开：5.1/7.1 原生直通（auto-safe 会保守限制到立体声）
       this.lowPower ? '--gapless-audio=no' : '--gapless-audio=weak',
+      '--input-media-keys=no',     // 不向 Windows SMTC 注册 mpv 自己的会话（否则系统弹窗显示"未知应用"+文件图标）；媒体会话统一由 Electron mediaSession 接管
       `--replaygain=${this.replaygain}`,
       `--replaygain-preamp=${this.rgPreamp}`,
       this.rgClip ? '--replaygain-clip=yes' : '--replaygain-clip=no',
@@ -113,22 +100,12 @@ class MpvEngine extends EventEmitter {
       '--volume=100',
       ...cacheArgs,
     ];
-    if (this.isWin) {
-      // Windows：WASAPI 独占 + 不向 SMTC 注册 mpv 自己的会话
-      args.push('--ao=wasapi', '--audio-exclusive=yes', '--input-media-keys=no');
-    }
     if (this.lowPower) {
       args.push('--vd-lavc-threads=1'); // 降低解码线程数
     }
     // 用户指定输出设备（默认自动选择系统默认渲染端点）
     if (this.device) args.push(`--audio-device=${this.device}`);
-    if (this.isWin) {
-      args.push(`--input-ipc-server=\\\\.\\pipe\\${this.pipeName}`);
-    } else {
-      // Unix Socket：先清理异常退出遗留的旧文件，否则 mpv 拒绝启动 IPC
-      try { fs.unlinkSync(this.ipcPath); } catch { /* ignore */ }
-      args.push(`--input-ipc-server=${this.ipcPath}`);
-    }
+    args.push(`--input-ipc-server=\\\\.\\pipe\\${this.pipeName}`);
 
     this.proc = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     this.proc.stderr.on('data', (d) => {
@@ -157,13 +134,12 @@ class MpvEngine extends EventEmitter {
     return true;
   }
 
-  /** 轮询连接 IPC（Windows 命名管道 / Unix Socket；mpv 启动后建立有延迟） */
+  /** 轮询连接命名管道（mpv 启动后管道建立有延迟） */
   _connectPipe(timeoutMs) {
     return new Promise((resolve, reject) => {
       const attempts = Math.max(1, Math.round(timeoutMs / 200));
-      const target = this.isWin ? `\\\\.\\pipe\\${this.pipeName}` : this.ipcPath;
       const tryConn = (left) => {
-        const s = net.connect(target);
+        const s = net.connect(`\\\\.\\pipe\\${this.pipeName}`);
         s.once('connect', () => {
           this.sock = s;
           s.setNoDelay(true);
@@ -268,8 +244,7 @@ class MpvEngine extends EventEmitter {
   async load(filePath, { exclusive = true, start, end } = {}) {
     const ok = await this.start();
     if (!ok || !this.ready) throw new Error(this.lastError || '引擎不可用');
-    // audio-exclusive 为 Windows(WASAPI) 专属属性；Linux 由 PipeWire/PulseAudio 自动路由
-    if (this.isWin) await this.command(['set', 'audio-exclusive', exclusive ? 'yes' : 'no']);
+    await this.command(['set', 'audio-exclusive', exclusive ? 'yes' : 'no']);
     this.currentFile = filePath;
     this._playingPos = -1; // 新 replace 后首次 playlist-pos 0→? 均视为推进前的初值
     // mpv 0.41 的 loadfile 签名为 url/flags/index/options：index 用 -1，options 为「键→字符串值」对象
@@ -337,24 +312,18 @@ class MpvEngine extends EventEmitter {
     return { needRestart: true };
   }
 
-  /** 枚举音频输出设备（Windows 解析 WASAPI；Linux 解析 PipeWire/PulseAudio/ALSA） */
+  /** 枚举 WASAPI 输出设备（解析 `--audio-device=help` 文本） */
   listDevices() {
     const exe = this.findMpv();
     if (!exe) return [];
     try {
-      const devArgs = this.isWin
-        ? ['--no-config', '--ao=wasapi', '--audio-device=help']
-        : ['--no-config', '--audio-device=help'];
-      const r = spawnSync(exe, devArgs, { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+      const r = spawnSync(exe, ['--no-config', '--ao=wasapi', '--audio-device=help'],
+        { encoding: 'utf8', windowsHide: true, timeout: 8000 });
       const out = `${r.stdout || ''}${r.stderr || ''}`;
       const devs = [];
       out.split(/\r?\n/).forEach((line) => {
         const m = line.match(/'([^']+)' \((.+)\)/);
-        if (!m) return;
-        const ok = this.isWin
-          ? (m[1] === 'auto' || m[1].startsWith('wasapi/'))
-          : (m[1] === 'auto' || /^(pipewire|pulse|alsa|jack|openal|sdl)\//.test(m[1]));
-        if (ok) devs.push({ id: m[1], name: m[2] });
+        if (m && (m[1] === 'auto' || m[1].startsWith('wasapi/'))) devs.push({ id: m[1], name: m[2] });
       });
       if (!devs.some((d) => d.id === 'auto')) devs.unshift({ id: 'auto', name: '自动选择（系统默认设备）' });
       return devs;
@@ -492,9 +461,6 @@ class MpvEngine extends EventEmitter {
     if (this.proc) {
       try { this.proc.kill(); } catch { /* ignore */ }
       this.proc = null;
-    }
-    if (!this.isWin) {
-      try { fs.unlinkSync(this.ipcPath); } catch { /* ignore */ }
     }
     this.ready = false;
     this._pending.clear();

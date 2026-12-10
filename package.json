@@ -1,9 +1,14 @@
 {
-  "name": "electron-music-player",
-  "version": "26.10.4",
+  "name": "msp-music-beta",
+  "version": "26.12.10",
   "description": "Local Electron Music Player with ID3/LRC/MusicBrainz integration",
-  "author": "MSP Music",
-  "homepage": "https://github.com/mspmusic/mspmusic",
+  "author": "sunji621 <sunjin1597532012@163.com>",
+  "license": "GPL-3.0",
+  "homepage": "https://github.com/laoddjteam/MSP-Music-Beta",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/laoddjteam/MSP-Music-Beta.git"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron . --no-sandbox",
@@ -114,5 +119,10 @@
     "opencc-js": "^1.4.2",
     "qrcode": "^1.5.4",
     "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0",
+    "esbuild": "^0.28.2"
   }
 }

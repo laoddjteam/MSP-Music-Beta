@@ -7,6 +7,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  /** 应用版本（唯一来源 package.json），用于界面版本号显示 */
+  appVersion: () => ipcRenderer.invoke('app:version'),
+
   /** 打开文件夹选择对话框，返回音频文件列表 */
   selectFolder: () => ipcRenderer.invoke('select-folder'),
 
@@ -72,11 +75,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineSetBuffer: (profile) => ipcRenderer.invoke('engine:buffer', profile),
   /** 设置低负载模式 */
   engineSetLowPower: (on) => ipcRenderer.invoke('engine:lowpower', on),
-  /** 引擎状态 { available, ready, softvol, error, props } */
+  /** 引擎状态 { available, ready, softvol, error, props, kind, nativeAvailable } */
   engineStatus: () => ipcRenderer.invoke('engine:status'),
   /** 当前引擎类型：'mpv' | 'native' */
   engineKind: () => ipcRenderer.invoke('engine:kind'),
-  /** 切换引擎类型：'mpv' | 'native' */
+  /** 切换引擎：'mpv'（默认）| 'native'（自研 Rust） */
   engineSetKind: (kind) => ipcRenderer.invoke('engine:setKind', kind),
   /** ── MSP 服务器账号（设置页）── */
   /** 打开 MSP 登录窗口（清除「跳过登录」标记） */
@@ -180,44 +183,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('win-maximize-changed', handler);
   },
 
-  /** ── 桌面歌词（置顶透明歌词窗口）── */
-  /** 开关桌面歌词窗口，返回 { open } */
-  toggleDesktopLyric: () => ipcRenderer.invoke('desktop-lyric:toggle'),
-  /** 查询桌面歌词是否已打开 */
-  desktopLyricIsOpen: () => ipcRenderer.invoke('desktop-lyric:is-open'),
-  /** 推送当前歌词：{ cur, trans, next, playing } */
-  desktopLyricUpdate: (data) => ipcRenderer.send('desktop-lyric:update', data),
-  /** 监听桌面歌词窗口开关状态 */
-  onDesktopLyricState: (callback) => {
-    const handler = (_event, open) => callback(open);
-    ipcRenderer.on('desktop-lyric:state', handler);
-    return () => ipcRenderer.removeListener('desktop-lyric:state', handler);
-  },
-  /** 监听桌面歌词工具栏发送的播放控制命令 */
-  onDesktopLyricCommand: (callback) => {
-    const handler = (_event, cmd) => callback(cmd);
-    ipcRenderer.on('desktop-lyric:command', handler);
-    return () => ipcRenderer.removeListener('desktop-lyric:command', handler);
-  },
-
-  /** ── 迷你播放器 ── */
-  /** 打开迷你播放器（主界面自动隐藏到托盘） */
-  openMiniPlayer: () => ipcRenderer.invoke('mini-player:open'),
-  /** 推送当前播放状态到迷你播放器 */
-  miniPlayerUpdate: (data) => ipcRenderer.send('mini-player:update', data),
-  /** 监听迷你播放器的播放控制命令 */
-  onMiniPlayerCommand: (callback) => {
-    const handler = (_event, cmd) => callback(cmd);
-    ipcRenderer.on('mini-player:command', handler);
-    return () => ipcRenderer.removeListener('mini-player:command', handler);
-  },
-  /** 监听迷你播放器的进度跳转（0~1） */
-  onMiniPlayerSeek: (callback) => {
-    const handler = (_event, ratio) => callback(ratio);
-    ipcRenderer.on('mini-player:seek', handler);
-    return () => ipcRenderer.removeListener('mini-player:seek', handler);
-  },
-
   /** ── 系统托盘 / 关闭确认 ── */
   /** 隐藏窗口到系统托盘（音乐继续播放） */
   winHideToTray: () => ipcRenderer.send('win-hide-to-tray'),
@@ -249,7 +214,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   neteaseSearch: (keyword) => ipcRenderer.invoke('netease-search', keyword),
   neteaseSongUrl: (id) => ipcRenderer.invoke('netease-song-url', id),
   neteaseLyric: (id) => ipcRenderer.invoke('netease-lyric', id),
-  artistPhoto: (name) => ipcRenderer.invoke('artist-photo', name),
   neteaseLogin: (phone, password, captcha) => ipcRenderer.invoke('netease-login', phone, password, captcha),
   neteaseSendCaptcha: (phone) => ipcRenderer.invoke('netease-send-captcha', phone),
   neteaseLogout: () => ipcRenderer.invoke('netease-logout'),
@@ -306,19 +270,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   spotifySearch: (keyword) => ipcRenderer.invoke('spotify-search', keyword),
   spotifyControl: (action, value) => ipcRenderer.invoke('spotify-control', action, value),
 
-  /** ── 局域网互通（手机端浏览/播放/下载本机曲库）── */
-  /** 状态：{running, port, name, ips, preferredIP, count} */
-  lanGetStatus: () => ipcRenderer.invoke('lan:get-status'),
-  /** 开关/改名：{ enabled?:boolean, name?:string } */
-  lanSet: (opts) => ipcRenderer.invoke('lan:set', opts),
-  /** 全量同步本地曲库：[{id,title,artist,album,duration,ext,path}] */
-  lanSyncLibrary: (tracks) => ipcRenderer.send('lan:sync-library', tracks),
-  /** 更换 6 位配对码，返回新码 */
-  lanRegenPin: () => ipcRenderer.invoke('lan:regen-pin'),
-  /** 解除已配对设备（id 为 token 前 8 位） */
-  lanUnpair: (id) => ipcRenderer.invoke('lan:unpair', id),
-  /** 附近的手机共享端列表 */
-  lanGetPeers: () => ipcRenderer.invoke('lan:get-peers'),
-  /** 代请求手机端 API（配对/取曲库），音频与封面由标签直连 */
-  lanPeerRequest: (req) => ipcRenderer.invoke('lan:peer-request', req),
+  /** ── 独立服务器（首次启动二选一：本地 / 连接服务器）── */
+  serverGetProfile: () => ipcRenderer.invoke('server:get-profile'),
+  serverSetMode: (mode) => ipcRenderer.invoke('server:set-mode', mode),
+  serverLogin: (opts) => ipcRenderer.invoke('server:login', opts),
+  serverLogout: () => ipcRenderer.invoke('server:logout'),
+  serverRequest: (req) => ipcRenderer.invoke('server:request', req),
+
+  /** ── 插件系统（唯一新增的 IPC：plugin:call；列表/开关走同族通道）── */
+  pluginList: () => ipcRenderer.invoke('plugin:list'),
+  pluginSetEnabled: (id, enabled) => ipcRenderer.invoke('plugin:set-enabled', id, enabled),
+  pluginCall: (id, method, args) => ipcRenderer.invoke('plugin:call', id, method, args),
+  pluginConfirmPermissions: (id) => ipcRenderer.invoke('plugin:confirm-permissions', id),
+  pluginInstall: (file) => ipcRenderer.invoke('plugin:install', file),
+  updateStatus: () => ipcRenderer.invoke('update:status'),
+  updateInstall: (file) => ipcRenderer.invoke('update:install', file),
 });

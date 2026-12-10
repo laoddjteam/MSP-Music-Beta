@@ -2,6 +2,7 @@ node_modules/
 *.log
 index.ui-shell-backup.html
 bin/
+!msp-server/bin/
 release-new/
 release-build/
 release-exe*/
