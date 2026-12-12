@@ -693,9 +693,13 @@ ipcMain.on('mini-player:set-pinned', (_e, v) => { miniPinned = !!v; if (miniWind
       const dest = path.join(serverCacheDir, k + (ext || '.flac'));
       if (!fs.existsSync(dest)) {
         const { net } = require('electron');
+        // 服务器签名地址是相对路径（/api/v1/stream/...）——拼成绝对 URL，否则 net.request 报 Invalid URL
+        const sess = loadMspSession() || global.__mspSessionMemory;
+        let absUrl = String(url);
+        if (/^\//.test(absUrl) && sess && sess.server) absUrl = mspServerUrl(sess.server) + absUrl;
         let received = 0, total = 0, lastPct = -1;
         await new Promise((resolve, reject) => {
-          const req = net.request({ url: String(url), useSessionCookies: false });
+          const req = net.request({ url: absUrl, useSessionCookies: false });
           req.on('response', (res) => {
             total = Number(res.headers['content-length']) || 0;
             const out = fs.createWriteStream(dest);

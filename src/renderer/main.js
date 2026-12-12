@@ -2673,9 +2673,8 @@ import { scoreMvResults } from '../lib/match.mjs';
     }
 
     function showFavoritesView() {
-      allViews.forEach(v => v.style.display = 'none');
-      favoritesView.style.display = 'flex';
-      setActiveNav('favorites');
+      // 走统一视图管理器（旧的 allViews 手动切换漏了 server-view，导致从服务器曲库切收藏时两页叠一起）
+      views.show('favorites');
       renderFavorites();
     }
 
@@ -11018,10 +11017,13 @@ import { scoreMvResults } from '../lib/match.mjs';
       // 歌词：服务器本地 .lrc
       (async () => {
         try {
-          const lr = await electronAPI.mspRequest({ path: '/api/v1/library/lrc/' + song.id });
+          // 服务器返回纯文本 LRC——用 arraybuffer 取再解码，避免 axios 按 JSON 解析失败导致「暂无歌词」
+          const lr = await electronAPI.mspRequest({ path: '/api/v1/library/lrc/' + song.id, responseType: 'arraybuffer' });
           if (token !== onlinePlaySeq) return;
-          if (lr.status === 200 && lr.data && typeof lr.data === 'string' && lr.data.trim()) {
-            const lines = parseLRC(lr.data);
+          const lrcText = lr.status === 200 && lr.data && lr.data.byteLength
+            ? new TextDecoder('utf-8').decode(new Uint8Array(lr.data)) : '';
+          if (lrcText.trim()) {
+            const lines = parseLRC(lrcText);
             if (lines.length) {
               lyricsData = lines;
               renderFullscreenLyrics();
