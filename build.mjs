@@ -37,9 +37,10 @@ if (styles.length || scripts.length) {
 
 // 版本化资源参数（无条件执行）：升级后 Electron 磁盘缓存里的旧 CSS/JS 自动失效
 let ver = '';
-try { ver = '?v=' + JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version; } catch { /* ignore */ }
-html = html.replace('href="dist/app.css"', `href="dist/app.css${ver}"`);
-html = html.replace('src="dist/renderer.js"', `src="dist/renderer.js${ver}"`);
+try { ver = '?v=' + JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version; } catch (e) { console.warn('[build:ui] 版本号读取失败，缓存参数禁用:', e.message); }
+html = html.replace(/href="dist\/app\.css(?:\?v=[^"]*)?"/, `href="dist/app.css${ver}"`);
+
+html = html.replace(/src="dist\/renderer\.js(?:\?v=[^"]*)?"/, `src="dist/renderer.js${ver}"`);
 fs.writeFileSync(htmlPath, html, 'utf8');
 
 if (!fs.existsSync(jsSource)) throw new Error(`缺少 ${jsSource}，请先运行一次提取`);

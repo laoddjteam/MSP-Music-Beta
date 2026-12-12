@@ -1,6 +1,6 @@
 {
   "name": "msp-music-beta",
-  "version": "26.12.10",
+  "version": "26.12.12",
   "description": "Local Electron Music Player with ID3/LRC/MusicBrainz integration",
   "author": "sunji621 <sunjin1597532012@163.com>",
   "license": "GPL-3.0",
@@ -29,7 +29,7 @@
     "productName": "MSPMusic Beta",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release-v26.12.10"
+      "output": "release-v26.12.12-r2"
     },
     "files": [
       "main.js",
