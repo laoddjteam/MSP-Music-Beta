@@ -318,11 +318,15 @@ function lanServerHooks() {
       const m = /^data:([^;,]+);base64,(.*)$/s.exec(dataUrl);
       return m ? { format: m[1], dataBase64: m[2] } : null;
     },
-    // 侧车歌词（带时间轴原文）
-    readLrc: (filePath) => {
-
+    // 侧车歌词（带时间轴原文）；侧车缺失时兜底读取内嵌歌词（async，lan-server 侧已 await）
+    readLrc: async (filePath) => {
       const lrc = MusicMetaFetcher.readLocalLRC(filePath);
-      return lrc ? lrc.syncedLyrics : null;
+      if (lrc && lrc.syncedLyrics) return lrc.syncedLyrics;
+      try {
+        const emb = await MusicMetaFetcher.readEmbeddedLyrics(filePath);
+        if (emb && emb.syncedLyrics) return emb.syncedLyrics;
+      } catch { /* ignore */ }
+      return null;
     },
   };
 }
@@ -1508,6 +1512,29 @@ const MusicMetaFetcher = {
     }
   },
 
+  /** ⑤b 内嵌歌词兜底：侧车 .lrc 缺失时读取音频内嵌歌词（ID3 USLT/SYLT、Vorbis LYRICS，music-metadata） */
+  async readEmbeddedLyrics(filePath) {
+    try {
+      const mm = await mmPromise;
+      if (!mm || !mm.parseFile) return null;
+      const meta = await mm.parseFile(filePath, { duration: false });
+      const arr = meta.common && meta.common.lyrics;
+      if (!Array.isArray(arr) || !arr.length) return null;
+      const text = arr.join('\n').trim();
+      if (text.length < 8) return null;
+      const synced = lrcToSimplified(text);
+      const plain = synced
+        .split('\n')
+        .map((l) => l.replace(/\[[^\]]*\]/g, '').trim())
+        .filter(Boolean)
+        .join('\n');
+      console.log(`[readEmbeddedLyrics] 使用内嵌歌词: ${path.basename(filePath)}`);
+      return { syncedLyrics: synced, plainLyrics: plain || text, translationLyrics: null, source: 'embedded-lrc' };
+    } catch (err) {
+      return null;
+    }
+  },
+
   /** ⑥ LRCLIB 获取同步歌词 */
   async searchLRCLib(artist, title) {
     if (!artist && !title) return null;
@@ -1799,6 +1826,11 @@ const MusicMetaFetcher = {
     let lyrics = this.readLocalLRC(filePath);
     if (lyrics) {
       console.log('[getFullSongInfo] 使用本地 LRC 歌词');
+    }
+    // 侧车缺失时读取音频内嵌歌词（用户 Mp3tag 精修的 USLT/SYLT），仍优先于在线源
+    if (!lyrics) {
+      lyrics = await this.readEmbeddedLyrics(filePath);
+      if (lyrics) console.log('[getFullSongInfo] 使用内嵌歌词');
     }
     if (!lyrics && qqSong && qqSong.songmid) {
       await sleep(API_DELAY_MS);
@@ -4090,6 +4122,14 @@ async function processMetaQueue() {
               console.log(`[meta-cache] 命中且检测到本地歌词，覆盖为本地: ${path.basename(filePath)}`);
             }
             info.lyrics = localLrc;
+          } else if (!info.lyrics || (info.lyrics.source !== 'local-lrc' && info.lyrics.source !== 'embedded-lrc')) {
+            // 侧车缺失时兜底读取内嵌歌词（用户后补内嵌也立即生效）
+            const embLrc = await MusicMetaFetcher.readEmbeddedLyrics(filePath);
+            if (embLrc) {
+              console.log(`[meta-cache] 命中且检测到内嵌歌词，覆盖: ${path.basename(filePath)}`);
+              info.lyrics = embLrc;
+              libraryDb.upsertMeta(filePath, info);
+            }
           }
           console.log(`[meta-cache] 命中: ${path.basename(filePath)}`);
           // 旧版缓存只在 JSON 分片里，顺便回填 SQLite，后续查询可直接走数据库
