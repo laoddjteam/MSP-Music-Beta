@@ -4800,6 +4800,29 @@ function bindEngineEvents(engine) {
 bindEngineEvents(activeEngine);
 
 ipcMain.handle('engine:kind', () => engineKind);
+
+// 歌手照片直抓（网易云搜索歌手 → 头像；preload.artistPhoto 的后端）
+ipcMain.handle('artist-photo', async (_e, name) => {
+  try {
+    const q = encodeURIComponent(String(name || '').trim());
+    if (!q) return { status: 400 };
+    const sr = await fetch('https://music.163.com/api/search/get/web?s=' + q + '&type=100&limit=1', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', Referer: 'https://music.163.com' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!sr.ok) return { status: sr.status };
+    const j = await sr.json();
+    const artist = j && j.result && Array.isArray(j.result.artists) && j.result.artists[0];
+    if (!artist || !artist.imgUrl) return { status: 404 };
+    const ir = await fetch(String(artist.imgUrl).replace(/^http:/, 'https:'), { signal: AbortSignal.timeout(8000) });
+    if (!ir.ok) return { status: ir.status };
+    const buf = Buffer.from(await ir.arrayBuffer());
+    if (buf.length < 1024 || buf.length > 5 * 1024 * 1024) return { status: 404 };
+    return { status: 200, mime: 'image/jpeg', data: buf.toString('base64') };
+  } catch (e) {
+    return { status: 500, error: e.message };
+  }
+});
 ipcMain.handle('engine:setKind', async (_e, kind) => {
   const k = setEngineKind(kind);
   return { ok: true, kind: k };

@@ -1,0 +1,2405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: file: blob: https:; media-src 'self' file: blob: bilistream: audiostream: https: http: blob:; connect-src 'self' bilistream: audiostream: https://musicbrainz.org https://coverartarchive.org https://lrclib.net https://www.youtube.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; font-src 'self' data:;">
+  <title>MSP Music-Beta</title>
+  <link rel="stylesheet" href="dist/app.css?v=26.12.12">
+</head>
+<body>
+
+<div id="ws-root" class="ws-root" hidden>
+  <div class="ws-card">
+    <div class="ws-head">
+      <div class="ws-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.6c.65 4.35 3.05 6.75 7.4 7.4-4.35.65-6.75 3.05-7.4 7.4-.65-4.35-3.05-6.75-7.4-7.4 4.35-.65 6.75-3.05 7.4-7.4Z"/></svg></div>
+      <h1 id="ws-title">选择使用方式</h1>
+      <p id="ws-subtitle">第一次启动，决定这台设备怎么听歌。</p>
+    </div>
+
+    <section class="ws-step is-active" id="ws-step-mode">
+      <button class="ws-choice" id="ws-local" type="button">
+        <span class="ws-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 18h16M6 18V8l6-4 6 4v10"/><path d="M10 18v-5h4v5"/></svg></span>
+        <span class="ws-choice-text"><b>本地使用</b><span>扫描这台电脑的音乐，完全离线，不连接任何服务器。</span></span>
+      </button>
+      <button class="ws-choice" id="ws-server" type="button">
+        <span class="ws-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></span>
+        <span class="ws-choice-text"><b>连接服务器</b><span>输入 IP/域名与账号密码，使用自己的音乐服务器曲库。</span></span>
+      </button>
+    </section>
+
+    <section class="ws-step" id="ws-step-login">
+      <form id="ws-form" novalidate>
+        <div class="ws-field" id="ws-address-field">
+          <input id="ws-address" type="text" placeholder=" " autocomplete="url" required>
+          <label for="ws-address">服务器地址</label>
+        </div>
+        <div class="ws-field" id="ws-account-field">
+          <input id="ws-account" type="text" placeholder=" " autocomplete="username" required>
+          <label for="ws-account">账号</label>
+        </div>
+        <div class="ws-field password" id="ws-password-field">
+          <input id="ws-password" type="password" placeholder=" " autocomplete="current-password" required>
+          <label for="ws-password">密码</label>
+          <button class="ws-peek" id="ws-peek" type="button" aria-label="显示密码"></button>
+        </div>
+        <p class="ws-error" id="ws-error"></p>
+        <button class="ws-btn ws-btn-primary" type="submit">连接并登录 <span aria-hidden="true">→</span></button>
+      </form>
+      <button class="ws-link" id="ws-back" type="button">返回上一步</button>
+    </section>
+
+    <section class="ws-step" id="ws-step-library">
+      <div class="ws-status" id="ws-status">正在读取服务器曲库…</div>
+      <div class="ws-tracks" id="ws-tracks"></div>
+      <audio class="ws-audio" id="ws-audio" controls></audio>
+      <button class="ws-btn ws-btn-primary" id="ws-enter-local" type="button">进入本地音乐库</button>
+      <button class="ws-link" id="ws-logout" type="button">断开服务器</button>
+    </section>
+  </div>
+</div>
+  <!-- 视觉状态早初始化：在首帧绘制前恢复布局/玻璃/折叠状态，避免样式闪烁 -->
+  
+  <!-- 自定义背景层（固定于所有内容之下） -->
+  <video id="app-bg-video" muted loop playsinline disablepictureinpicture></video>
+  <div id="app-bg"></div>
+  <div id="app">
+    <!-- 自定义标题栏（无边框窗口） -->
+    <div id="titlebar">
+      <div class="titlebar-drag">
+        <div class="titlebar-brand">
+          <span class="titlebar-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+            </svg>
+          </span>
+          <span class="titlebar-name">MSP <span class="titlebar-name-light">Music-Beta</span></span>
+          <span class="titlebar-ver" data-app-version>v26.11.28</span>
+        </div>
+      </div>
+      <div class="titlebar-controls">
+        <button class="win-ctrl-btn" id="win-min-btn" title="最小化" type="button">
+          <svg width="12" height="12" viewBox="0 0 12 12"><line x1="1" y1="6" x2="11" y2="6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        </button>
+        <button class="win-ctrl-btn" id="win-max-btn" title="最大化" type="button">
+          <svg class="icon-max" width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="10" height="10" rx="1"/></svg>
+          <svg class="icon-restore" width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.2" style="display:none;"><rect x="3.5" y="1.5" width="8" height="8" rx="1"/><path d="M1.5 4.5v6a1 1 0 0 0 1 1h6"/></svg>
+        </button>
+        <button class="win-ctrl-btn win-close-btn" id="win-close-btn" title="关闭" type="button">
+          <svg width="13" height="13" viewBox="0 0 13 13"><path d="M1.5 1.5l10 10M11.5 1.5l-10 10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+    <!-- 主内容区 -->
+    <div id="main-content">
+      <!-- 侧边栏 -->
+      <aside id="sidebar">
+        <div id="sidebar-header">
+          <div class="sb-brand">
+            <span class="sb-logo">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+              </svg>
+            </span>
+            <h1>MSP Music-Beta</h1>
+          </div>
+          <button class="sb-collapse-btn" id="sb-collapse" title="收起侧栏" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6"/>
+            </svg>
+          </button>
+        </div>
+        <nav id="sidebar-nav">
+          <div id="nav-indicator"></div>
+          <button class="btn-folder nav-btn" id="nav-home" title="主页">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              <polyline points="9 22 9 12 15 12 15 22"/>
+            </svg>
+            <span class="nav-text">主页</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-bili" title="bilibili">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="7" width="20" height="13" rx="2"/>
+              <path d="m17 2-5 5-5-5"/>
+              <path d="m8 12.5 2.5 2.5L13.5 12"/>
+              <line x1="16.5" y1="13.5" x2="16.5" y2="16.5"/><line x1="15" y1="15" x2="18" y2="15"/>
+            </svg>
+            <span class="nav-text">bilibili</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-playlist" title="播放列表">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+              <circle cx="3.5" cy="6" r="1.5"/><circle cx="3.5" cy="12" r="1.5"/><circle cx="3.5" cy="18" r="1.5"/>
+            </svg>
+            <span class="nav-text">播放列表</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-album" title="专辑">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span class="nav-text">专辑</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-artists" title="歌手">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span class="nav-text">歌手</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-server" title="服务器曲库">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"/>
+              <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/>
+              <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>
+            </svg>
+            <span class="nav-text">服务器曲库</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-favorites" title="我的收藏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <span class="nav-text">我的收藏</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-audio" title="音频输出">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+            <span class="nav-text">音频输出</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-plugins" title="插件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <span class="nav-text">插件</span>
+          </button>
+          <button class="btn-folder nav-btn" id="nav-tune" title="调音台">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+              <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+              <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+              <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+            </svg>
+            <span class="nav-text">调音台</span>
+          </button>
+          <button class="btn-folder nav-btn" id="refresh-lib-btn" title="刷新音乐库" style="display: none;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/>
+              <polyline points="1 20 1 14 7 14"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+            <span class="nav-text">刷新音乐库</span>
+          </button>
+        </nav>
+        <div id="sidebar-footer">
+          <button class="btn-folder nav-btn" id="settings-btn" title="设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span class="nav-text">设置</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- 主页视图 -->
+      <main id="home-view">
+        <div class="view-scroll">
+          <div id="home-search-bar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="home-search-input" type="text" placeholder="搜索歌曲、歌手..." autocomplete="off">
+            <!-- 输入时的搜索建议下拉 -->
+            <div id="home-suggestions" class="search-suggest"></div>
+          </div>
+
+          <div id="home-page-head">
+            <h2>现在聆听</h2>
+            <span id="home-date"></span>
+          </div>
+          <div id="home-content">
+            <div class="home-empty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+              </svg>
+              <p>选择音乐文件夹，发现你的音乐</p>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 播放列表视图 -->
+      <main id="playlist-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <h2>播放列表</h2>
+            <span id="playlist-count-big">0 首歌曲</span>
+          </div>
+          <!-- 扫描曲库进度条（扫描时显示，完成自动隐藏） -->
+          <div id="scan-progress" class="scan-progress">
+            <span class="scan-progress-text" id="scan-progress-text">扫描曲库中…</span>
+            <div class="scan-progress-bar"><div class="scan-progress-fill" id="scan-progress-fill"></div></div>
+            <span class="scan-progress-count" id="scan-progress-count"></span>
+          </div>
+          <div id="playlist-big"></div>
+        </div>
+      </main>
+
+      <!-- bilibili 视频视图：每日热门推荐 + 视频搜索，点击直接进 MV 界面播放（有声） -->
+      <main id="bili-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <h2>bilibili 视频</h2>
+            <button id="bili-back-rec" class="bili-back-btn" type="button" style="display:none;">返回推荐</button>
+          </div>
+          <div id="bili-search-bar" class="page-search-bar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="bili-search-input" type="text" placeholder="搜索 bilibili 视频，回车搜索" autocomplete="off">
+            <button id="bili-refresh-btn" class="bili-refresh-btn" type="button" title="刷新，换一批视频">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+            <!-- B站用户头像（登录后显示） -->
+            <div id="bili-avatar-wrap" class="bili-avatar-wrap" style="display:none;">
+              <img id="bili-avatar" class="bili-avatar" src="" alt="头像" title="点击展开个人主页">
+              <div id="bili-avatar-level" class="bili-avatar-level">Lv0</div>
+            </div>
+            <!-- B站用户面板（下拉） -->
+            <div id="bili-user-panel" class="bili-user-panel" style="display:none;">
+              <div class="bili-user-card">
+                <div class="bili-user-header">
+                  <img id="bili-user-avatar-lg" class="bili-user-avatar-lg" src="" alt="头像">
+                  <div class="bili-user-info">
+                    <div class="bili-user-name" id="bili-user-name">—</div>
+                    <div class="bili-user-level-row">
+                      <span id="bili-level-icon" class="bili-level-badge" data-lv="Lv0" role="img" aria-label="等级"></span>
+                      <img id="bili-level-probe" alt="" style="display:none;" src="https://s1.hdslb.com/bfs/static/jinkela/space/assets/level.png">
+                    </div>
+                    <div class="bili-exp-row">
+                      <div class="bili-exp-bar">
+                        <div id="bili-exp-progress" class="bili-exp-progress" style="width: 0%"></div>
+                      </div>
+                      <span class="bili-exp-text" id="bili-exp-text">0/0</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="bili-coin-row" id="bili-coin-row">
+                  <svg class="bili-coin-icon" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10"/><text x="12" y="16" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">币</text></svg>
+                  <span class="bili-coin-num" id="bili-coin-num">0</span>
+                  <span class="bili-coin-label">硬币</span>
+                </div>
+                <div class="bili-user-links">
+                  <div class="bili-link-item" id="bili-link-favorite">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                    <span>我的收藏</span>
+                  </div>
+                  <div class="bili-link-item" id="bili-link-creative">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                    <span>创作中心</span>
+                  </div>
+                </div>
+                <div class="bili-creative-stats" id="bili-creative-stats" style="display:none;">
+                  <div class="bili-stat-item"><span class="bili-stat-num" id="bili-stat-play">0</span><span class="bili-stat-label">播放量</span></div>
+                  <div class="bili-stat-item"><span class="bili-stat-num" id="bili-stat-like">0</span><span class="bili-stat-label">点赞</span></div>
+                  <div class="bili-stat-item"><span class="bili-stat-num" id="bili-stat-coin">0</span><span class="bili-stat-label">投币</span></div>
+                </div>
+                <div class="bili-panel-footer">
+                  <button class="bili-panel-btn" id="bili-panel-login" style="display:none;">去登录</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="bili-section-title" class="bili-section-title">每日热门推荐</div>
+          <div id="bili-grid" class="bili-grid"></div>
+        </div>
+      </main>
+
+      <!-- ── 创作中心（应用内） ── -->
+      <main id="bili-creative-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="bc-back-btn" class="view-back-btn" title="返回 bilibili" type="button">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <h2>创作中心</h2>
+          </div>
+          <div class="bc-section-title">今日数据</div>
+          <div class="bc-kpi-row" id="bc-today-row"></div>
+          <div class="bc-section-title">累计数据</div>
+          <div class="bc-kpi-row" id="bc-total-row"></div>
+          <div class="bc-section-title">创作工具</div>
+          <div class="bc-tools" id="bc-tools"></div>
+          <div class="bc-section-title">作品管理 <span class="bc-section-sub" id="bc-works-count"></span></div>
+          <div id="bc-works-list"></div>
+          <div class="bili-pager" id="bc-pager"></div>
+        </div>
+      </main>
+
+      <!-- ── 硬币流水（应用内） ── -->
+      <main id="bili-coinlog-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="cl-back-btn" class="view-back-btn" title="返回 bilibili" type="button">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <h2>硬币流水</h2>
+          </div>
+          <div class="cl-balance-card">
+            <div class="cl-balance-left">
+              <div class="cl-balance-label">当前硬币余额</div>
+              <div class="cl-balance-num" id="cl-balance">0</div>
+            </div>
+            <div class="cl-balance-right">
+              <div class="cl-sum"><b id="cl-income-count">0</b><span>收入笔数</span></div>
+              <div class="cl-sum"><b id="cl-expense-count">0</b><span>支出笔数</span></div>
+            </div>
+          </div>
+          <div class="cl-tabs">
+            <button class="history-chip active" data-f="all" type="button">全部</button>
+            <button class="history-chip" data-f="in" type="button">收入</button>
+            <button class="history-chip" data-f="out" type="button">支出</button>
+          </div>
+          <div id="cl-list"></div>
+          <div class="bili-pager" id="cl-pager"></div>
+        </div>
+      </main>
+
+      <!-- ── 我的收藏（应用内） ── -->
+      <main id="bili-fav-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="fv-back-btn" class="view-back-btn" title="返回 bilibili" type="button">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <h2>我的收藏</h2>
+            <span id="fv-count"></span>
+          </div>
+          <div class="fv-toolbar">
+            <div class="fv-field">
+              <label for="fv-folder-select">收藏夹</label>
+              <select id="fv-folder-select" class="bp-select"></select>
+            </div>
+            <div class="fv-field">
+              <label for="fv-sort-select">排序</label>
+              <select id="fv-sort-select" class="bp-select">
+                <option value="mtime">最新收藏</option>
+                <option value="view">最多播放</option>
+                <option value="pubtime">最新发布</option>
+              </select>
+            </div>
+          </div>
+          <div id="fv-grid" class="bili-grid"></div>
+          <div class="bili-pager" id="fv-pager"></div>
+        </div>
+      </main>
+
+      <!-- 全局轻提示 -->
+      <div id="app-toast" class="app-toast"></div>
+
+      <!-- 搜索结果视图 -->
+      <main id="search-view" style="display: none;">
+        <div class="view-scroll">
+          <!-- 搜索结果页顶部搜索框 -->
+          <div id="search-page-bar" class="page-search-bar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="search-page-input" type="text" placeholder="搜索歌曲、歌手、专辑..." autocomplete="off">
+            <div id="search-platform-buttons">
+              <button class="pf-btn active" data-source="all" type="button">全部</button>
+              <button class="pf-btn" data-source="local" type="button">本地</button>
+              <button class="pf-btn" data-source="netease" type="button">网易云</button>
+              <button class="pf-btn" data-source="qq" type="button">QQ</button>
+              <button class="pf-btn" data-source="kugou" type="button">酷狗</button>
+              <button class="pf-btn" data-source="server" type="button">服务器</button>
+              <button class="pf-btn" data-source="youtube" type="button">YouTube</button>
+              <button class="pf-btn" data-source="spotify" type="button">Spotify</button>
+            </div>
+            <div id="search-page-suggestions" class="search-suggest"></div>
+          </div>
+          <div class="playlist-header">
+            <button id="search-back-btn" class="view-back-btn" title="返回主页">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <h2 id="search-title">搜索结果</h2>
+            <span id="search-count">0 首歌曲</span>
+          </div>
+          <div id="search-results-list"></div>
+          <div id="search-pagination" style="display:none;justify-content:center;align-items:center;gap:12px;padding:20px 0;">
+            <button id="search-prev-page" class="fm-btn" type="button" style="min-width:80px;">上一页</button>
+            <span id="search-page-info" style="font-size:13px;color:var(--text-muted);"></span>
+            <button id="search-next-page" class="fm-btn" type="button" style="min-width:80px;">下一页</button>
+          </div>
+        </div>
+      </main>
+
+      <!-- 专辑视图 -->
+      <main id="album-view" style="display: none;">
+        <div class="view-scroll">
+          <!-- 专辑网格 -->
+          <div id="album-grid-wrap">
+            <div class="playlist-header">
+              <h2>专辑</h2>
+              <span id="album-count">0 张专辑</span>
+            </div>
+            <div id="album-grid" class="album-grid"></div>
+          </div>
+          <!-- 专辑详情 -->
+          <div id="album-detail" style="display: none;">
+            <div class="playlist-header">
+              <button id="album-back-btn" class="view-back-btn" title="返回专辑列表">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 18 9 12 15 6"/>
+                </svg>
+              </button>
+              <h2 id="album-detail-title">专辑</h2>
+              <span id="album-detail-count">0 首歌曲</span>
+            </div>
+            <div id="album-detail-list"></div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 歌手视图 -->
+      <main id="artists-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="artists-layout">
+            <div class="artists-side">
+              <div class="playlist-header" style="padding: 0 4px;">
+                <h2>歌手</h2>
+                <span id="artists-count">0 位歌手</span>
+              </div>
+              <div id="artists-list"></div>
+            </div>
+            <div class="artists-main">
+              <div id="artist-detail-empty" style="padding:80px 20px;text-align:center;color:var(--text-3);">选择左侧歌手查看详情</div>
+              <div id="artists-detail" style="display: none;">
+                <div class="artist-hero">
+                  <div class="artist-hero-avatar" id="artist-detail-avatar"></div>
+                  <div class="artist-hero-info">
+                    <h2 id="artist-detail-name">歌手</h2>
+                    <div id="artist-detail-count" style="font-size:13px;color:var(--text-3);margin:6px 0 16px;">0 首歌曲</div>
+                    <button id="artist-play-all" class="fm-btn primary" style="border-radius:999px;">播放全部</button>
+                  </div>
+                </div>
+                <div id="artist-detail-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+<!-- MSP 服务器曲库 -->
+      <main id="server-view" style="display: none;">
+        
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <h2>服务器曲库</h2>
+            <input id="server-search-input" class="fm-input" type="text" placeholder="搜索标题 / 歌手 / 专辑" style="width:200px;margin-left:10px;">
+            <span id="server-track-count" style="margin-left:8px;">—</span>
+            <button class="fm-btn" id="server-refresh-btn" type="button" style="margin-left:auto;">刷新</button>
+          </div>
+          <div id="server-not-connected" class="settings-card" style="display:none;">
+            <div class="settings-card-title">尚未连接 MSP 服务器</div>
+            <div class="settings-card-desc">请先在「设置 → 账号」底部连接你的 MSP 服务器，再回到这里浏览服务器曲库。</div>
+            <button class="fm-btn primary" id="server-go-account" type="button">去账号设置</button>
+          </div>
+          <div id="server-list"></div>
+        </div>
+      </main>
+      
+
+      <!-- 为你推荐视图 -->
+      <main id="recommend-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="recommend-back-btn" class="view-back-btn" title="返回主页">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <h2>为你推荐</h2>
+            <span id="recommend-count">0 首歌曲</span>
+          </div>
+          <div id="recommend-grid" class="recommend-grid"></div>
+        </div>
+      </main>
+
+      <!-- 最近播放视图 -->
+      <main id="recent-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="recent-back-btn" class="view-back-btn" title="返回主页">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <h2>最近播放</h2>
+            <span id="recent-count">0 首歌曲</span>
+          </div>
+          <div id="recent-list"></div>
+        </div>
+      </main>
+
+      <!-- MSP 记忆 · 历史视图 -->
+      
+      <main id="history-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="history-back-btn" class="view-back-btn" title="返回主页">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <h2>历史</h2>
+            <span id="history-count"></span>
+            <div class="history-tabs">
+              <span class="echo-tab-indicator" aria-hidden="true"></span>
+              <button id="history-tab-list" class="echo-tab active" type="button">播放历史</button>
+              <button id="history-tab-stats" class="echo-tab" type="button">统计仪表盘</button>
+            </div>
+          </div>
+          <!-- 播放历史面板 -->
+          <div id="history-list-pane">
+            <div class="history-toolbar">
+              <div class="history-search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="history-search-input" type="text" placeholder="搜索标题、艺术家或专辑">
+              </div>
+              <div class="history-chips" id="history-src-chips">
+                <button class="history-chip active" data-src="all" type="button">全部来源</button>
+                <button class="history-chip" data-src="local" type="button">本地</button>
+                <button class="history-chip" data-src="stream" type="button">流媒体</button>
+              </div>
+              <div class="history-chips" id="history-time-chips">
+                <button class="history-chip active" data-time="all" type="button">全部</button>
+                <button class="history-chip" data-time="today" type="button">今天</button>
+                <button class="history-chip" data-time="week" type="button">本周</button>
+                <button class="history-chip" data-time="month" type="button">本月</button>
+              </div>
+              <div class="history-chips">
+                <button class="history-chip" id="history-completed-chip" type="button">只看完整播放</button>
+              </div>
+            </div>
+            <div id="history-recent-section">
+              <div class="history-section-title">最近播放</div>
+              <div class="history-recent-row" id="history-recent-row"></div>
+            </div>
+            <div class="history-layout">
+              <div>
+                <div class="history-section-title">播放历史列表</div>
+                <div id="history-list"></div>
+              </div>
+              <aside class="memory-panel" id="memory-panel"></aside>
+            </div>
+          </div>
+          <!-- 统计仪表盘面板 -->
+          <div id="history-stats-pane" style="display:none;"></div>
+        </div>
+      </main>
+
+      <!-- 我的收藏视图 -->
+      <main id="favorites-view" style="display: none;">
+        <div class="view-scroll">
+          <div class="playlist-header">
+            <button id="favorites-back-btn" class="view-back-btn" title="返回主页">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <h2>我的收藏</h2>
+            <span id="favorites-count">0 首歌曲</span>
+          </div>
+
+          <!-- 在线收藏同步工具栏 -->
+          <div class="fav-sync-bar">
+            <button id="sync-netease-btn" class="fav-sync-btn" data-platform="netease" title="从网易云音乐同步收藏">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+              网易云
+            </button>
+            <button id="sync-qq-btn" class="fav-sync-btn" data-platform="qq" title="从 QQ 音乐同步收藏">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+              QQ 音乐
+            </button>
+            <span id="sync-status" class="fav-sync-status"></span>
+          </div>
+
+          <!-- 在线收藏区（网易云 + QQ） -->
+          <div id="fav-online-section" style="display:none; margin-bottom: 20px;">
+            <div class="fav-section-title">在线收藏</div>
+            <div id="fav-online-list"></div>
+          </div>
+
+          <!-- 本地收藏区 -->
+          <div id="fav-local-section">
+            <div class="fav-section-title" id="fav-local-title" style="display:none;">本地收藏</div>
+            <div id="favorites-list"></div>
+          </div>
+
+          <div id="favorites-empty" class="empty-state" style="display:none;">
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.3;"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <p>还没有收藏的歌曲，点击歌曲旁的 ♥ 添加收藏</p>
+            <p style="margin-top:8px;font-size:11px;color:var(--text-muted);">或点击上方按钮从网易云 / QQ 音乐同步在线收藏</p>
+          </div>
+        </div>
+      </main>
+
+      <!-- 音频输出视图（Bit-perfect / DSP） -->
+      <main id="audio-view" style="display: none;">
+        <div class="view-scroll" style="padding: 24px 28px 28px;">
+          <div class="playlist-header" style="margin-bottom: 6px;">
+            <h2>音频输出</h2>
+          </div>
+          <div class="sub-page">
+            <div class="settings-card">
+              <div class="settings-card-title">Bit-perfect 直通</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                WASAPI 独占把每个采样原封不动送给 DAC，系统混音器插不进来。DSD 与高解析 PCM 按文件本身通路播放，不做多余的中间转换。
+              </div>
+              <div class="setting-row">
+                <span>启用 Bit-perfect 引擎<span style="color: var(--text-muted); font-size: 12px; display: block;">本地文件经 FFmpeg 解码直通输出，在线播放不受影响</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-enabled" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>WASAPI 独占输出<span style="color: var(--text-muted); font-size: 12px; display: block;">独占期间其他应用无法出声，属正常现象</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-exclusive" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>DSD 与高解析 PCM<span style="color: var(--text-muted); font-size: 12px; display: block;">DSF / DFF 按文件本身通路输出（DAC 支持 DSD 时自动 DoP 直通），不做多余中间转换</span></span>
+                <div class="sr-right">
+                  <span style="font-size: 12px; color: var(--text-muted);">自动</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>软件音量<span style="color: var(--text-muted); font-size: 12px; display: block;">独占模式下系统音量失效；关闭后音量滑块不影响输出（纯 Bit-perfect）</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-softvol" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>音频引擎<span style="color: var(--text-muted); font-size: 12px; display: block;">mpv（默认，成熟稳定）｜ 自研 Rust（实验性，需先构建）</span></span>
+                <div class="sr-right">
+                  <select id="bp-engine-kind" class="bp-select">
+                    <option value="mpv">mpv</option>
+                    <option value="native">自研 Rust</option>
+                  </select>
+                </div>
+              </div>
+              <div id="bp-engine-status" style="font-size: 12.5px; margin-top: 10px; color: var(--text-muted);"></div>
+              <div id="bp-out-info" style="font-size: 12.5px; margin-top: 4px; color: var(--text-muted); display: none;"></div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">输出设备与重采样（引擎专属）</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                切换输出设备会在下次播放时重启引擎；强制 SRC 与抖动仅作用于 Bit-perfect 引擎通路（常规通路由系统音频服务处理）。
+              </div>
+              <div class="setting-row">
+                <span>WASAPI 输出设备</span>
+                <div class="sr-right">
+                  <select id="bp-device" class="bp-select"></select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>强制重采样（SRC）<span style="color: var(--text-muted); font-size: 12px; display: block;">与源采样率一致时不转换；本机 mpv 使用 swresample</span></span>
+                <div class="sr-right">
+                  <select id="bp-src" class="bp-select">
+                    <option value="off">不强制</option>
+                    <option value="44100">44.1 kHz</option>
+                    <option value="48000">48 kHz</option>
+                    <option value="88200">88.2 kHz</option>
+                    <option value="96000">96 kHz</option>
+                    <option value="176400">176.4 kHz</option>
+                    <option value="192000">192 kHz</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>量化抖动（Dither）<span style="color: var(--text-muted); font-size: 12px; display: block;">降位深时加入抖动噪声；与 SRC 同时使用效果最佳</span></span>
+                <div class="sr-right">
+                  <select id="bp-dither" class="bp-select">
+                    <option value="off">关闭</option>
+                    <option value="rectangular">矩形（rectangular）</option>
+                    <option value="triangular">三角（triangular）</option>
+                    <option value="triangular_hp">高频整形三角</option>
+                    <option value="lipshitz">Lipshitz</option>
+                    <option value="shibata">Shibata</option>
+                    <option value="low_shibata">Low Shibata</option>
+                    <option value="high_shibata">High Shibata</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">音量归一化（ReplayGain）</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                根据曲目/专辑元数据自动统一响度，避免不同歌曲音量忽大忽小。引擎重启或切换曲目后生效。
+              </div>
+              <div class="setting-row">
+                <span>响度模式<span style="color: var(--text-muted); font-size: 12px; display: block;">曲目=单曲对齐；专辑=保留专辑内动态</span></span>
+                <div class="sr-right">
+                  <select id="bp-rg-mode" class="bp-select">
+                    <option value="off">关闭</option>
+                    <option value="track">曲目</option>
+                    <option value="album">专辑</option>
+                  </select>
+                </div>
+              </div>
+              <div class="tune-row" style="margin-top: 4px;">
+                <span class="tune-row-label">前置增益</span>
+                <input type="range" class="tune-range" id="bp-rg-preamp" min="-15" max="15" step="0.5" value="0">
+                <span class="tune-row-value" id="bp-rg-preamp-val">0 dB</span>
+              </div>
+              <div class="setting-row" style="margin-top: 8px;">
+                <span>防削波保护<span style="color: var(--text-muted); font-size: 12px; display: block;">自动压低可能过载的增益</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-rg-clip" class="bp-switch" checked>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">缓冲与性能</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                调整引擎缓存与解码负载；切换档位后引擎将自动重启，当前播放会短暂中断。
+              </div>
+              <div class="setting-row">
+                <span>缓冲档位<span style="color: var(--text-muted); font-size: 12px; display: block;">低=省内存；稳定=抗卡顿</span></span>
+                <div class="sr-right">
+                  <select id="bp-buffer" class="bp-select">
+                    <option value="low">低（5 秒）</option>
+                    <option value="balanced">平衡（30 秒）</option>
+                    <option value="stable">稳定（120 秒）</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>低负载模式<span style="color: var(--text-muted); font-size: 12px; display: block;">降低缓存并关闭 Gapless 预载，适合老旧设备</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-lowpower" class="bp-switch">
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">硬件系统音量</div>
+              <div class="setting-row">
+                <span>用系统主设备硬件音量<span style="color: var(--text-muted); font-size: 12px; display: block;">直接控制 DAC/声卡端点音量（IAudioEndpointVolume）；WASAPI 独占期间硬件音量不影响独占流</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-hwvol-on" class="bp-switch">
+                </div>
+              </div>
+              <div id="bp-hwvol-panel" style="display: none; margin-top: 6px;">
+                <div class="tune-row">
+                  <span class="tune-row-label">系统音量</span>
+                  <input type="range" class="tune-range" id="bp-hwvol-slider" min="0" max="100" step="1" value="100">
+                  <span class="tune-row-value" id="bp-hwvol-val">100%</span>
+                </div>
+                <div class="setting-row" style="margin-top: 4px;">
+                  <span>静音</span>
+                  <div class="sr-right">
+                    <button class="fm-btn" id="bp-hwvol-mute" type="button">静音</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">音效调节</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                均衡器、前置增益、声道平衡、立体声宽度与混响已移至「调音台」，本地独占与在线歌曲均可实时调节。
+              </div>
+              <div class="setting-row">
+                <span>调音台<span style="color: var(--text-muted); font-size: 12px; display: block;">10 段均衡 · 前置增益 · 声场 · 混响</span></span>
+                <div class="sr-right">
+                  <button class="fm-btn" id="bp-goto-tune" type="button">打开调音台 →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 调音台视图：EQ / 前置增益 / 声场 / 混响 / FIR -->
+      <main id="plugins-view" style="display: none;">
+        <div class="view-scroll" style="padding: 24px 28px 28px;">
+          <div class="playlist-header" style="margin-bottom: 18px;">
+            <h2>插件</h2>
+          </div>
+          <div class="settings-card" style="padding: 22px;">
+            <p style="color:var(--text-3);font-size:13px;line-height:1.8;margin:0 0 18px;">
+              插件运行在隔离进程中，扩展音源与歌词能力；无法读取账号 Cookie。
+              <span id="plugin-active-note" style="color:var(--accent);font-weight:600;"></span>
+            </p>
+            <div id="side-plugin-list" style="display:flex;flex-direction:column;gap:12px;"></div>
+            <button class="fm-btn" id="side-plugin-install" type="button" style="margin-top:18px;">安装 .mspx 插件包</button>
+            <input type="file" id="side-plugin-file" accept=".mspx" hidden>
+          </div>
+        </div>
+      </main>
+
+      <main id="tune-view" style="display: none;">
+        <div class="view-scroll" style="padding: 24px 28px 28px;">
+          <div class="playlist-header" style="margin-bottom: 6px;">
+            <h2>调音台</h2>
+          </div>
+          <div class="sub-page">
+            <div class="settings-card">
+              <div class="setting-row">
+                <span>参数均衡器（10 段）<span style="color: var(--text-muted); font-size: 12px; display: block;">本地独占走 mpv firequalizer，在线歌曲走 Web Audio，±12 dB，拖动即听</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-eq-on" class="bp-switch">
+                </div>
+              </div>
+              <div id="bp-eq-panel" style="display: none; margin: 12px 0 4px;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 8px;" id="bp-eq-sliders"></div>
+                <div class="tune-row" style="margin-top: 10px;">
+                  <span class="tune-row-label">前置增益</span>
+                  <input type="range" class="tune-range" id="bp-preamp" min="-12" max="12" step="0.5" value="0">
+                  <span class="tune-row-value" id="bp-preamp-val">0 dB</span>
+                </div>
+                <div class="tune-preset-row">
+                  <button class="fm-btn" type="button" data-eq-preset="flat">平直</button>
+                  <button class="fm-btn" type="button" data-eq-preset="pop">流行</button>
+                  <button class="fm-btn" type="button" data-eq-preset="rock">摇滚</button>
+                  <button class="fm-btn" type="button" data-eq-preset="classical">古典</button>
+                  <button class="fm-btn" type="button" data-eq-preset="jazz">爵士</button>
+                  <button class="fm-btn" type="button" data-eq-preset="electronic">电子</button>
+                  <button class="fm-btn" type="button" data-eq-preset="bass">低音增强</button>
+                  <button class="fm-btn" type="button" data-eq-preset="vocal">人声</button>
+                  <button class="fm-btn" type="button" data-eq-preset="treble">高音亮丽</button>
+                  <button class="fm-btn" type="button" id="bp-apo-import">导入 APO</button>
+                  <button class="fm-btn tune-reset-btn" type="button" id="bp-tune-reset">全部重置</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">声场</div>
+              <div class="tune-row">
+                <span class="tune-row-label">声道平衡</span>
+                <input type="range" class="tune-range" id="bp-pan" min="-100" max="100" step="1" value="0">
+                <span class="tune-row-value" id="bp-pan-val">居中</span>
+              </div>
+              <div class="tune-row">
+                <span class="tune-row-label">立体声宽度</span>
+                <input type="range" class="tune-range" id="bp-width" min="0" max="200" step="5" value="100">
+                <span class="tune-row-value" id="bp-width-val">100%</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">宽度 100% 为原始立体声，0% 合为单声道，超过 100% 拓宽声场；两条播放通路均生效。</div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">声道工具</div>
+              <div class="setting-row">
+                <span>合并为单声道</span>
+                <div class="sr-right"><input type="checkbox" id="bp-mono" class="bp-switch"></div>
+              </div>
+              <div class="setting-row">
+                <span>左右声道交换</span>
+                <div class="sr-right"><input type="checkbox" id="bp-swap" class="bp-switch"></div>
+              </div>
+              <div class="setting-row">
+                <span>左声道反相（180°）</span>
+                <div class="sr-right"><input type="checkbox" id="bp-inv-l" class="bp-switch"></div>
+              </div>
+              <div class="setting-row">
+                <span>右声道反相（180°）</span>
+                <div class="sr-right"><input type="checkbox" id="bp-inv-r" class="bp-switch"></div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="setting-row">
+                <span>Crossfeed 交叉馈送<span style="color: var(--text-muted); font-size: 12px; display: block;">对侧低频串音，减轻耳机头中效应；引擎走 FFmpeg crossfeed，常规通路走等效低通混音</span></span>
+                <div class="sr-right"><input type="checkbox" id="bp-crossfeed-on" class="bp-switch"></div>
+              </div>
+              <div id="bp-crossfeed-panel" style="display: none; margin-top: 4px;">
+                <div class="tune-row">
+                  <span class="tune-row-label">强度</span>
+                  <input type="range" class="tune-range" id="bp-cf-strength" min="0" max="100" step="1" value="20">
+                  <span class="tune-row-value" id="bp-cf-strength-val">20%</span>
+                </div>
+                <div class="tune-row">
+                  <span class="tune-row-label">范围</span>
+                  <input type="range" class="tune-range" id="bp-cf-range" min="0" max="100" step="1" value="50">
+                  <span class="tune-row-value" id="bp-cf-range-val">50%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">动态控制</div>
+              <div class="setting-row">
+                <span>压缩器<span style="color: var(--text-muted); font-size: 12px; display: block;">自动压低强音、抬升弱音（acompressor / DynamicsCompressor）</span></span>
+                <div class="sr-right"><input type="checkbox" id="bp-comp-on" class="bp-switch"></div>
+              </div>
+              <div id="bp-comp-panel" style="display: none; margin-top: 4px;">
+                <div class="tune-row">
+                  <span class="tune-row-label">阈值</span>
+                  <input type="range" class="tune-range" id="bp-comp-thresh" min="-60" max="0" step="1" value="-18">
+                  <span class="tune-row-value" id="bp-comp-thresh-val">-18 dB</span>
+                </div>
+                <div class="tune-row">
+                  <span class="tune-row-label">压缩比</span>
+                  <input type="range" class="tune-range" id="bp-comp-ratio" min="1" max="20" step="0.5" value="3">
+                  <span class="tune-row-value" id="bp-comp-ratio-val">3 : 1</span>
+                </div>
+                <div class="tune-row">
+                  <span class="tune-row-label">启动</span>
+                  <input type="range" class="tune-range" id="bp-comp-attack" min="1" max="200" step="1" value="20">
+                  <span class="tune-row-value" id="bp-comp-attack-val">20 ms</span>
+                </div>
+                <div class="tune-row">
+                  <span class="tune-row-label">释放</span>
+                  <input type="range" class="tune-range" id="bp-comp-release" min="10" max="1000" step="5" value="250">
+                  <span class="tune-row-value" id="bp-comp-release-val">250 ms</span>
+                </div>
+                <div class="tune-row">
+                  <span class="tune-row-label">补偿增益</span>
+                  <input type="range" class="tune-range" id="bp-comp-makeup" min="0" max="24" step="0.5" value="0">
+                  <span class="tune-row-value" id="bp-comp-makeup-val">0 dB</span>
+                </div>
+              </div>
+              <div class="setting-row" style="margin-top: 8px;">
+                <span>限幅器<span style="color: var(--text-muted); font-size: 12px; display: block;">超过上限的瞬态被削平，防止后级爆音（alimiter）</span></span>
+                <div class="sr-right"><input type="checkbox" id="bp-lim-on" class="bp-switch"></div>
+              </div>
+              <div id="bp-lim-panel" style="display: none; margin-top: 4px;">
+                <div class="tune-row">
+                  <span class="tune-row-label">输出上限</span>
+                  <input type="range" class="tune-range" id="bp-lim-ceiling" min="-12" max="0" step="0.1" value="-1">
+                  <span class="tune-row-value" id="bp-lim-ceiling-val">-1.0 dB</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">多声道延迟校正</div>
+              <div class="tune-row">
+                <span class="tune-row-label">左声道延迟</span>
+                <input type="range" class="tune-range" id="bp-delay-l" min="0" max="200" step="1" value="0">
+                <span class="tune-row-value" id="bp-delay-l-val">0 ms</span>
+              </div>
+              <div class="tune-row">
+                <span class="tune-row-label">右声道延迟</span>
+                <input type="range" class="tune-range" id="bp-delay-r" min="0" max="200" step="1" value="0">
+                <span class="tune-row-value" id="bp-delay-r-val">0 ms</span>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">补偿左右扬声器到听音位距离差（约 34 cm ≈ 1 ms），两条播放通路均生效。</div>
+            </div>
+
+            <div class="settings-card">
+              <div class="setting-row">
+                <span>混响<span style="color: var(--text-muted); font-size: 12px; display: block;">卷积合成空间残响，仅常规播放通路（在线歌曲 / 非引擎本地）生效</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="bp-reverb-on" class="bp-switch">
+                </div>
+              </div>
+              <div id="bp-reverb-panel" style="display: none; margin-top: 4px;">
+                <div class="tune-row">
+                  <span class="tune-row-label">混响强度</span>
+                  <input type="range" class="tune-range" id="bp-reverb" min="0" max="100" step="1" value="25">
+                  <span class="tune-row-value" id="bp-reverb-val">25%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">FIR 卷积（引擎专属）</div>
+              <div class="setting-row">
+                <span>耳机补偿脉冲<span style="color: var(--text-muted); font-size: 12px; display: block;">加载 WAV 脉冲响应，仅作用于 Bit-perfect 引擎通路</span></span>
+                <div class="sr-right" style="display: flex; gap: 8px;">
+                  <button class="fm-btn" id="bp-ir-pick" type="button">选择脉冲文件</button>
+                  <button class="fm-btn" id="bp-ir-clear" type="button" style="display: none;">清除</button>
+                </div>
+              </div>
+              <div id="bp-ir-name" style="font-size: 12.5px; color: var(--text-muted); margin-top: 6px; display: none;"></div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 8px;">前置增益用于抬升 EQ 频段后削波时整体回收电平；需要更高阶升频时，可接 HQPlayer 处理。</div>
+            </div>
+
+            <div id="bp-eq-path-hint" style="font-size: 12px; color: var(--text-muted); margin: 4px 4px 0;"></div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 主播放视图 -->
+      <main id="player-view" style="display: none;">
+        <div id="player-placeholder">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13"/>
+            <circle cx="6" cy="18" r="3"/>
+            <circle cx="18" cy="16" r="3"/>
+          </svg>
+          <p>选择音乐文件夹开始播放</p>
+        </div>
+        <div id="player-content">
+          <div id="youtube-player-host"></div>
+          <div id="cover-container">
+            <img id="cover-image" src="" alt="封面">
+            <div id="cover-placeholder">
+              <img class="default-cover" src="default_cover.png" alt="封面">
+            </div>
+          </div>
+          <div id="song-info">
+            <div id="song-title">—</div>
+            <div id="song-artist">—</div>
+            <div id="song-album">—</div>
+          </div>
+          <div id="player-lyrics">
+            <div class="pl-lyric-line pl-lyric-prev"></div>
+            <div class="pl-lyric-line pl-lyric-active"></div>
+            <div class="pl-lyric-line pl-lyric-next"></div>
+          </div>
+        </div>
+      </main>
+      
+      <!-- 设置主页：子页入口菜单 -->
+      <main id="settings-view" style="display: none;">
+        <div class="settings-layout">
+          <!-- 左侧：设置标签栏（常驻） -->
+          <aside class="settings-rail">
+            <div class="settings-rail-title">设置</div>
+            <button class="settings-tab active" id="menu-dirs" data-tab="dirs" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>音乐文件夹管理</span>
+            </button>
+            <button class="settings-tab" id="menu-preview" data-tab="preview" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+              </svg>
+              <span>文件夹预览</span>
+            </button>
+            <button class="settings-tab" id="menu-playback" data-tab="playback" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <polygon points="10 8 16 12 10 16 10 8"/>
+              </svg>
+              <span>播放设置</span>
+            </button>
+            <button class="settings-tab" id="menu-theme" data-tab="theme" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+              <span>个性化</span>
+            </button>
+            <button class="settings-tab" id="menu-accounts" data-tab="accounts" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+              </svg>
+              <span>账号</span>
+            </button>
+            <button class="settings-tab" id="menu-plugins" data-tab="plugins" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+              <span>插件</span>
+            </button>
+<button class="settings-tab" id="menu-lan" data-tab="lan" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                <path d="M7.5 9.5l2 2 3-3.5"/><path d="M15 10l2.5 2.5"/>
+              </svg>
+              <span>局域网互通</span>
+            </button>            <button class="settings-tab" id="menu-about" data-tab="about" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="16" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12.01" y2="8"/>
+              </svg>
+              <span>关于</span>
+            </button>
+            <button class="settings-tab" id="menu-logs" data-tab="logs" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="16" y1="13" x2="8" y2="13"/>
+                <line x1="16" y1="17" x2="8" y2="17"/>
+              </svg>
+              <span>运行日志</span>
+            </button>
+          </aside>
+
+          <!-- 右侧：标签对应详情 -->
+          <div class="settings-detail view-scroll">
+
+          <!-- 子页：音乐文件夹管理 -->
+          <div class="sub-page" id="sub-dirs">
+            <div class="settings-card">
+              <div class="settings-card-title">已添加的文件夹</div>
+              <div class="fm-list" id="dirs-list" style="max-height: 220px;"></div>
+              <div id="dirs-msg" style="font-size: 12px; color: #ef4444; margin-top: 10px; min-height: 16px;"></div>
+              <div style="display: flex; gap: 8px; margin-top: 8px;">
+                <button class="fm-btn primary" id="dirs-add-btn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>
+                  </svg>
+                  添加文件夹
+                </button>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">可添加多个文件夹，曲库为所有文件夹的合集；删除文件夹会同时移除曲库中对应的歌曲。</div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">文件管理</div>
+              <select id="fm-dir-select" class="fm-dir-select"></select>
+              <div id="fm-toolbar">
+                <button class="fm-btn primary" id="fm-mkdir-btn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>
+                  </svg>
+                  新建文件夹
+                </button>
+                <button class="fm-btn" id="fm-refresh-btn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                  </svg>
+                  刷新列表
+                </button>
+              </div>
+              <div id="fm-content" style="display: none;">
+                <div class="fm-sub-label">文件夹</div>
+                <div class="fm-list" id="fm-folders"></div>
+                <div class="fm-sub-label" id="fm-files-label">音频文件</div>
+                <div class="fm-list" id="fm-files"></div>
+              </div>
+              <div id="fm-msg"></div>
+            </div>
+          </div>
+
+          <!-- 子页：文件夹预览 -->
+          <div class="sub-page" id="sub-preview" style="display: none;">
+            <div class="settings-card">
+              <div id="preview-folder-path" style="font-size: 13px; color: var(--text-3); margin-bottom: 12px; word-break: break-all;"></div>
+              <div id="preview-list" style="border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 160px; max-height: 360px; overflow-y: auto;">
+                <div style="text-align: center; color: var(--text-muted); padding: 40px 0;">暂无预览</div>
+              </div>
+              <div id="preview-more" style="text-align: center; margin-top: 10px; font-size: 13px; color: var(--text-3);"></div>
+            </div>
+          </div>
+
+          <!-- 子页：播放设置 -->
+          <div class="sub-page" id="sub-playback" style="display: none;">
+            <div class="settings-card">
+              <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 0;">
+                <span style="font-size: 14px; color: var(--text-2);">默认音量</span>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <input type="range" id="settings-default-volume" min="0" max="1" step="0.01" value="0.8" style="width: 120px; height: 4px; -webkit-appearance: none; background: #e5e7eb; border-radius: 2px; outline: none; cursor: pointer;">
+                  <span id="settings-volume-label" style="font-size: 13px; color: var(--text-3); width: 36px;">80%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">全屏弹出动画</div>
+              <div class="setting-row">
+                <span>动画速率<span style="color: var(--text-muted); font-size: 12px; display: block;">拖动调节全屏歌词页弹出/收起快慢，左慢右快，下次打开全屏立即生效</span></span>
+                <div class="sr-right" style="display: flex; align-items: center; gap: 10px;">
+                  <input type="range" id="fs-anim-speed" min="0.4" max="2.5" step="0.01" value="1" style="width: 130px;">
+                  <span class="sr-value" id="fs-anim-speed-label" style="width: 60px; text-align: right;">1.0×</span>
+                </div>
+              </div>
+              <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+                <span style="margin-left: 2px;">慢</span><span style="margin-right: 70px;">快</span>
+              </div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">关闭主窗口时</div>
+              <div class="seg-group">
+                <button class="seg-btn" id="close-act-ask" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                  </svg>
+                  每次询问
+                </button>
+                <button class="seg-btn" id="close-act-tray" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+                  </svg>
+                  最小化到托盘
+                  <small>音乐继续播放</small>
+                </button>
+                <button class="seg-btn" id="close-act-quit" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
+                  </svg>
+                  直接退出
+                  <small>停止播放并关闭</small>
+                </button>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">最小化到托盘后，点击系统托盘图标可恢复窗口。</div>
+            </div>
+          </div>
+
+          <!-- 子页：个性化 -->
+          <div class="sub-page" id="sub-theme" style="display: none;">
+            <div class="settings-card">
+              <div class="settings-card-title">主题模式</div>
+              <div style="display: flex; gap: 12px;">
+                <button class="btn-folder theme-option" id="theme-light" style="flex:1; justify-content:center;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+                    <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+                    <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+                    <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+                  </svg>
+                  浅色
+                </button>
+                <button class="btn-folder theme-option" id="theme-dark" style="flex:1; justify-content:center;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                  </svg>
+                  深色
+                </button>
+              </div>
+            </div>
+
+            <div class="settings-card" id="player-layout-card">
+              <div class="settings-card-title">播放器布局</div>
+              <div style="display: flex; gap: 12px;">
+                <button class="layout-option" id="layout-bottom" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="2"/>
+                    <line x1="3" y1="15" x2="21" y2="15"/>
+                  </svg>
+                  <span class="lo-name">底部播放栏</span>
+                  <span class="lo-desc">控制与进度条固定在窗口底部<br>左侧栏可展开 / 折叠</span>
+                </button>
+                <button class="layout-option selected" id="layout-dock" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="2"/>
+                    <line x1="15" y1="4" x2="15" y2="20"/>
+                  </svg>
+                  <span class="lo-name">右侧停靠列</span>
+                  <span class="lo-desc">封面 / 进度 / 队列集中于右侧栏<br>可收起为底部迷你条</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="settings-card" id="liquid-glass-card">
+              <div class="settings-card-title">液态玻璃</div>
+              <div class="setting-row">
+                <span>启用液态玻璃<span style="color: var(--text-muted); font-size: 12px; display: block;">分段控件、筛选胶囊、底部弹层与对话框呈透明玻璃质感</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="lg-enabled" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row" id="lg-level-row">
+                <span>玻璃浓度<span style="color: var(--text-muted); font-size: 12px; display: block;">数值越高模糊越强、玻璃越不透明</span></span>
+                <div class="sr-right">
+                  <input type="range" id="lg-level" min="20" max="100" step="5" value="60">
+                  <span class="sr-value" id="lg-level-label">60%</span>
+                </div>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">搭配自定义背景图片/视频效果最佳。性能较弱时可降低浓度或关闭。</div>
+            </div>
+
+            <div class="settings-card" id="theme-color-card">
+              <div class="settings-card-title">主题色彩</div>
+              <div class="color-section">
+                <div class="color-section-title">主题强调色</div>
+                <div id="accent-editor"></div>
+              </div>
+              <div class="color-section">
+                <div class="color-section-title">当前歌词颜色</div>
+                <div id="ce-lyric"></div>
+              </div>
+              <div class="color-section">
+                <div class="color-section-title">进度条颜色</div>
+                <div id="ce-progress"></div>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">强调色作用于按钮、开关与选中态；进度条支持纯色、双色渐变或色图预设，作用于全部播放界面。</div>
+            </div>
+
+            <div class="settings-card" id="text-color-card">
+              <div class="settings-card-title">文字颜色</div>
+              <div class="color-section">
+                <div class="color-section-title">浅色模式</div>
+                <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap;">
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">主要<input type="color" id="txt-light-p" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">次要<input type="color" id="txt-light-s" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">弱化<input type="color" id="txt-light-t" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                </div>
+              </div>
+              <div class="color-section">
+                <div class="color-section-title">深色模式</div>
+                <div style="display: flex; gap: 18px; align-items: center; flex-wrap: wrap;">
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">主要<input type="color" id="txt-dark-p" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">次要<input type="color" id="txt-dark-s" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);">弱化<input type="color" id="txt-dark-t" style="width: 34px; height: 26px; border: none; background: none; cursor: pointer;"></label>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px; margin-top: 4px;">
+                <button class="fm-btn" id="txt-reset-btn" type="button">恢复默认</button>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">统一管理明暗两套文字颜色（主要 / 次要 / 弱化三级），改动立即生效并持久保存，切换主题时自动应用对应的一套。开启自定义壁纸时以遮罩自适应文字色为准。CSS 源码中的唯一入口：<b>app.css「字体颜色统一管理区」</b>。</div>
+            </div>
+
+            <div class="settings-card" id="bg-card">
+              <div class="settings-card-title">自定义背景</div>
+              <div style="display: flex; align-items: center; gap: 14px;">
+                <div class="bg-preview" id="bg-preview">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                  </svg>
+                </div>
+                <div style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
+                  <div style="display: flex; gap: 8px;">
+                    <button class="fm-btn primary" id="bg-pick-btn" type="button">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+                      </svg>
+                      选择背景图片/视频
+                    </button>
+                    <button class="fm-btn" id="bg-clear-btn" type="button" style="display: none;">恢复默认</button>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-muted);">支持 jpg/png/webp/gif（动图会播放）与 mp4/webm 视频（静音循环），也可把文件直接<b>拖入此卡片</b>。文件会复制到应用数据目录，原文件移动或删除不受影响。</div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>背景遮罩浓度<span style="color: var(--text-muted); font-size: 12px; margin-left: 6px;">数值越高背景越淡，便于阅读文字</span></span>
+                <div class="sr-right">
+                  <input type="range" id="bg-dim-slider" min="0" max="90" step="5" value="0">
+                  <span class="sr-value" id="bg-dim-label">0%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-card" id="wp-glass-card">
+              <div class="settings-card-title">动态壁纸高斯模糊</div>
+              <div class="setting-row">
+                <span>模糊程度<span style="color: var(--text-muted); font-size: 12px; display: block;">数值越高，面板下透出的壁纸越虚化</span></span>
+                <div class="sr-right">
+                  <input type="range" id="wp-blur-slider" min="0" max="100" step="1" value="75">
+                  <span class="sr-value" id="wp-blur-label">30px</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>黑白遮罩<span style="color: var(--text-muted); font-size: 12px; display: block;">面板底色浓度，越高越不透明、文字越清晰</span></span>
+                <div class="sr-right">
+                  <input type="range" id="wp-veil-slider" min="0" max="100" step="1" value="68">
+                  <span class="sr-value" id="wp-veil-label">68%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>遮罩颜色<span style="color: var(--text-muted); font-size: 12px; display: block;">白色适合浅色壁纸，黑色适合深色壁纸与夜间</span></span>
+                <div class="sr-right" style="gap: 8px;">
+                  <button class="fm-btn wp-veil-btn active" id="wp-veil-white" type="button">白色</button>
+                  <button class="fm-btn wp-veil-btn" id="wp-veil-black" type="button">黑色</button>
+                </div>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">仅在自定义背景（图片 / GIF / 视频）激活时生效，调整后实时预览。</div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">界面透明度</div>
+              <div class="setting-row">
+                <span>左侧栏</span>
+                <div class="sr-right">
+                  <input type="range" id="alpha-sidebar" min="30" max="100" step="5" value="100">
+                  <span class="sr-value" id="alpha-sidebar-label">100%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>底部播放栏</span>
+                <div class="sr-right">
+                  <input type="range" id="alpha-playerbar" min="30" max="100" step="5" value="100">
+                  <span class="sr-value" id="alpha-playerbar-label">100%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>标题栏</span>
+                <div class="sr-right">
+                  <input type="range" id="alpha-titlebar" min="30" max="100" step="5" value="100">
+                  <span class="sr-value" id="alpha-titlebar-label">100%</span>
+                </div>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">调低后面板呈半透明毛玻璃效果，可透出自定义背景。</div>
+            </div>
+
+            <div class="settings-card">
+              <div class="settings-card-title">配置备份</div>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <button class="fm-btn primary" id="config-export-btn" type="button">
+                  <img src="default_cover.png" alt="" style="width:16px;height:16px;border-radius:4px;object-fit:cover;flex:none;">
+                  导出配置（.msp）
+                </button>
+                <button class="fm-btn" id="config-import-btn" type="button">
+                  <img src="default_cover.png" alt="" style="width:16px;height:16px;border-radius:4px;object-fit:cover;flex:none;">
+                  导入配置
+                </button>
+              </div>
+              <div id="config-backup-msg" style="font-size: 12.5px; color: var(--text-muted); margin-top: 10px; display: none;"></div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">包含：主题、自定义背景（图片/视频/GIF）、面板透明度、关闭行为、音乐文件夹与收藏记录。换电脑或重装后导入即可恢复全部个性化设置。</div>
+            </div>
+          </div>
+
+
+          <!-- 子页：账号（MSP 服务器 + 网易云 + B站登录） -->
+<!-- 子页：局域网互通 -->
+          <div class="sub-page" id="sub-lan" style="display: none;">
+            <div class="settings-card">
+              <div class="settings-card-title">手机访问本机曲库</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                开启后，同一 WiFi 下的手机版 MSP Music-Beta 可自动发现在线电脑，直接浏览、播放本机音乐，并把歌曲下载到手机。流量仅限局域网，不上传外网。
+              </div>
+              <div class="setting-row">
+                <span>开启局域网共享<span style="color: var(--text-muted); font-size: 12px; display: block;">开机后自动保持开启，直到手动关闭</span></span>
+                <div class="sr-right">
+                  <input type="checkbox" id="lan-enabled" class="bp-switch">
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>设备名称<span style="color: var(--text-muted); font-size: 12px; display: block;">手机端设备列表里显示的名字</span></span>
+                <div class="sr-right">
+                  <input type="text" id="lan-name" maxlength="40" placeholder="我的电脑"
+                    style="width:170px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:13px;outline:none;">
+                </div>
+              </div>
+              <div id="lan-status" style="font-size: 12.5px; margin-top: 12px; color: var(--text-muted); line-height: 1.9;"></div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">配对码</div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                手机首次连接这台电脑时，需要在手机上输入下面的 6 位数字配对码；配对成功后会自动记住，无需重复输入。配对码只显示在本机屏幕上。
+              </div>
+              <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+                <div id="lan-pin" style="font-size:32px;font-weight:700;letter-spacing:10px;padding-left:10px;color:var(--accent);">------</div>
+                <button class="fm-btn" id="lan-pin-regen">换一个</button>
+              </div>
+              <div id="lan-clients" style="margin-top:12px;"></div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">附近的手机（双向互通）</div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">
+                在手机版「局域网」页开启「本机共享」后，这里会发现手机，输入手机屏幕上的配对码即可浏览、播放手机里的歌曲。
+              </div>
+              <div id="lan-peers" style="font-size:12.5px;color:var(--text-muted);">暂无在线设备（需先开启本机共享以监听发现广播）</div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">连接不上？</div>
+              <ul style="font-size: 12.5px; color: var(--text-muted); line-height: 1.9; padding-left: 18px; margin: 0;">
+                <li>手机与电脑必须连接同一个 WiFi / 路由器</li>
+                <li>Windows 首次开启会弹防火墙提示，请勾选「专用网络」并允许访问</li>
+                <li>部分路由器开启了「AP 隔离」，需在路由器管理页关闭，或在手机端手动输入电脑地址</li>
+                <li>公司 / 校园网络常限制设备互访，建议改用手机热点测试</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="sub-page" id="sub-accounts" style="display: none;">
+            <!-- MSP Music 服务器 -->
+            <div class="settings-card">
+              <div class="settings-card-title">MSP Music 服务器</div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">登录自建服务器后可访问 NAS 曲库、收藏与播放记录云同步。跳过登录也可纯本地使用，随时在这里登录。</div>
+              <div id="msp-acc-login-box" style="display:none;">
+                <button class="fm-btn primary" id="msp-acc-login-btn">登录 MSP 服务器</button>
+                <div style="font-size: 12px; color: var(--text-muted); margin-top: 10px;">将在弹出窗口中完成登录（账号/邮箱 + 密码/验证码）</div>
+              </div>
+              <div id="msp-acc-logged-box" style="display:none;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #8b5cf6); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">M</div>
+                  <div style="flex: 1; min-width: 0;">
+                    <div style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="msp-acc-name">—</div>
+                    <div style="font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="msp-acc-server">—</div>
+                  </div>
+                  <button class="fm-btn" id="msp-acc-logout-btn">退出登录</button>
+                </div>
+              </div>
+              <div id="msp-acc-msg" style="font-size: 12px; margin-top: 8px; min-height: 16px;"></div>
+            </div>
+
+            <!-- 网易云音乐 -->
+            <div class="settings-card">
+              <div class="settings-card-title">网易云音乐</div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">登录后可在线搜索播放网易云曲库（320kbps），搜索结果会与本地歌曲合并显示。</div>
+              <div id="netease-login-box">
+                <div style="display: flex; gap: 8px; margin-bottom: 10px;">
+                  <button class="fm-btn" id="netease-mode-pwd" style="flex:1;">密码登录</button>
+                  <button class="fm-btn" id="netease-mode-captcha" style="flex:1;">验证码登录</button>
+                </div>
+                <!-- 密码登录 -->
+                <div id="netease-pwd-form" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <input id="netease-phone" type="text" placeholder="手机号" class="fm-input" style="flex: 1; min-width: 160px;">
+                  <input id="netease-password" type="password" placeholder="密码" class="fm-input" style="flex: 1; min-width: 160px;">
+                  <button class="fm-btn primary" id="netease-login-btn">登录</button>
+                </div>
+                <!-- 验证码登录 -->
+                <div id="netease-captcha-form" style="display: none; gap: 8px; flex-wrap: wrap;">
+                  <input id="netease-phone2" type="text" placeholder="手机号" class="fm-input" style="flex: 1; min-width: 160px;">
+                  <input id="netease-captcha" type="text" placeholder="验证码" class="fm-input" style="width: 110px;">
+                  <button class="fm-btn" id="netease-send-captcha-btn" style="white-space: nowrap;">获取验证码</button>
+                  <button class="fm-btn primary" id="netease-login-captcha-btn">登录</button>
+                </div>
+                <div id="netease-login-msg" style="font-size: 12px; margin-top: 8px; min-height: 16px;"></div>
+                <div style="margin-top: 8px;">
+                  <button class="fm-btn" id="netease-web-login-btn" style="width: 100%;">使用网页登录（支持扫码/短信/密码）</button>
+                </div>
+              </div>
+              <div id="netease-logged-box" style="display: none;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #c20c0c, #ff4444); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">网</div>
+                  <div style="flex: 1;">
+                    <div style="font-weight: 600;" class="login-ok-badge" id="netease-nickname">—</div>
+                    <div style="font-size: 12px; color: var(--text-muted);" id="netease-phone-display">—</div>
+                  </div>
+                  <button class="fm-btn" id="netease-logout-btn">退出登录</button>
+                </div>
+                <div style="border-top: 1px solid var(--border); margin: 14px 0 6px;"></div>
+                <div class="setting-row" style="margin: 0;">
+                  <span>主页显示流媒体推荐<span style="color: var(--text-muted); font-size: 12px; display: block;">网易云每日私人推荐歌曲穿插进主页「为你推荐」，需保持登录</span></span>
+                  <div class="sr-right">
+                    <input type="checkbox" id="stream-rec-enabled" class="bp-switch">
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- B站 -->
+            <div class="settings-card">
+              <div class="settings-card-title">哔哩哔哩</div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">登录后可在全屏歌词页叠加播放 B站 MV（720P）。未登录也可搜索和播放，但画质受限。</div>
+              <div id="bilibili-login-box">
+                <div style="display: flex; gap: 10px;">
+                  <button class="fm-btn primary" id="bilibili-qrcode-btn">扫码登录</button>
+                  <button class="fm-btn" id="bilibili-sms-btn">短信登录</button>
+                </div>
+                <div id="bilibili-qrcode-area" style="display: none; margin-top: 14px; text-align: center;">
+                  <div id="bilibili-qrcode-img" style="width: 180px; height: 180px; margin: 0 auto; border: 1px solid var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: center; background: #fff;"></div>
+                  <div id="bilibili-qrcode-status" style="font-size: 13px; color: var(--text-muted); margin-top: 10px;">请使用 B站 App 扫码</div>
+                </div>
+                <div id="bilibili-login-msg" style="font-size: 12px; margin-top: 8px; min-height: 16px;"></div>
+              </div>
+              <div id="bilibili-logged-box" style="display: none;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                  <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #fb7299, #23ade5); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">B</div>
+                  <div style="flex: 1;">
+                    <div style="font-weight: 600;" class="login-ok-badge">已登录</div>
+                    <div style="font-size: 12px; color: var(--text-muted);">可播放 720P 及以上画质 MV</div>
+                  </div>
+                  <button class="fm-btn" id="bilibili-logout-btn">退出登录</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- QQ音乐 -->
+            <div class="settings-card" id="qq-card">
+              <div class="settings-card-title">QQ音乐</div>
+              <div class="settings-card-desc">登录后可在线搜索播放 QQ音乐曲库，搜索结果会与本地歌曲合并显示。</div>
+              <div id="qq-login-area">
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                  <button class="fm-btn" id="qq-login-btn" type="button">二维码登录</button>
+                  <button class="fm-btn" id="qq-sms-btn" type="button">短信登录</button>
+                </div>
+                <div id="qq-qrcode-wrap" style="margin-top:12px;display:none;">
+                  <img id="qq-qrcode-img" src="" alt="QQ登录二维码" style="width:160px;height:160px;border-radius:8px;background:#fff;padding:8px;">
+                  <div id="qq-qrcode-status" style="margin-top:8px;font-size:13px;color:var(--text-muted);">请使用 QQ 扫码登录</div>
+                </div>
+                <div id="qq-sms-msg" style="margin-top:8px;font-size:13px;color:var(--text-muted);"></div>
+              </div>
+              <div id="qq-logged-in" style="display:none;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #31c27c, #159c5a); display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">Q</div>
+                  <div style="flex: 1;">
+                    <div style="font-weight: 600;" class="login-ok-badge">已登录</div>
+                    <div style="font-size: 12px; color: var(--text-muted);">可在线搜索播放 QQ音乐曲库</div>
+                  </div>
+                  <button class="fm-btn" id="qq-logout-btn">退出登录</button>
+                </div>
+              </div>
+            </div>
+            <!-- 酷狗音乐 -->
+            <div class="settings-card" id="kugou-card">
+              <div class="settings-card-title">酷狗音乐</div>
+              <div class="settings-card-desc">登录后可携带账号权限搜索播放酷狗曲库，搜索结果会与本地歌曲合并显示。</div>
+              <div id="kugou-login-area">
+                <button class="fm-btn primary" id="kugou-login-btn" type="button">使用酷狗官方网页登录</button>
+                <div id="kugou-login-msg" style="margin-top:8px;font-size:13px;color:var(--text-muted);">支持在官方页面使用扫码、短信或账号密码登录，密码不会经过 MSP Music。</div>
+              </div>
+              <div id="kugou-logged-in" style="display:none;">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <div style="width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#39a9ed,#1677c8);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:bold;">酷</div>
+                  <div style="flex:1;">
+                    <div style="font-weight:600;" class="login-ok-badge" id="kugou-nickname">已登录</div>
+                    <div style="font-size:12px;color:var(--text-muted);" id="kugou-user-id">可在线搜索播放酷狗音乐曲库</div>
+                  </div>
+                  <button class="fm-btn" id="kugou-logout-btn" type="button">退出登录</button>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">YouTube 音乐视频</div>
+              <div class="settings-card-desc">使用 YouTube Data API 搜索可嵌入的音乐视频。</div>
+              <div class="official-settings">
+                <input id="youtube-api-key" type="password" placeholder="YouTube Data API 密钥" autocomplete="off">
+                <button class="fm-btn" id="youtube-save-key" type="button">保存</button>
+              </div>
+              <div class="official-status" id="youtube-config-status"></div>
+            </div>
+            <div class="settings-card">
+              <div class="settings-card-title">Spotify</div>
+              <div class="settings-card-desc">需 Spotify Premium 和正在运行的 Spotify Connect 设备。播放音频由该设备输出。</div>
+              <div class="official-settings">
+                <input id="spotify-client-id" type="text" placeholder="Spotify Client ID" autocomplete="off">
+                <button class="fm-btn" id="spotify-save-id" type="button">保存</button>
+                <button class="fm-btn" id="spotify-login-btn" type="button">登录</button>
+                <button class="fm-btn" id="spotify-logout-btn" type="button">退出</button>
+              </div>
+              <div class="official-status" id="spotify-config-status"></div>
+              <div class="settings-card-desc">开发者应用 Redirect URI：<code>http://127.0.0.1:43827/callback</code></div>
+            </div>
+          </div>
+
+          <!-- 子页：关于 -->
+          <div class="sub-page" id="sub-plugins" style="display: none;">
+            <div class="settings-section">
+              <h3>插件管理</h3>
+              <p style="color:var(--text-3);font-size:13px;line-height:1.7;">插件运行在隔离进程中，无法读取你的账号 Cookie。首次启用会确认权限。</p>
+              <div id="plugin-list" style="display:flex;flex-direction:column;gap:10px;margin-top:14px;"></div>
+              <div id="update-status" style="margin-top:18px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);font-size:12.5px;color:var(--text-2);">更新状态读取中…</div>
+              <button class="fm-btn" id="plugin-install-btn" type="button" style="margin-top:16px;">安装 .mspx 插件包</button>
+              <input type="file" id="plugin-install-file" accept=".mspx" hidden>
+            </div>
+          </div>
+
+          <div class="sub-page" id="sub-about" style="display: none;">
+            <!-- 品牌头 -->
+            <div class="settings-card" style="display:flex;align-items:center;gap:20px;text-align:left;padding:28px 24px;">
+              <div style="width:72px;height:72px;border-radius:20px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow-md);flex-shrink:0;">
+                <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              </div>
+              <div style="min-width:0;">
+                <div style="font-size:24px;font-weight:800;color:var(--text);letter-spacing:0.3px;">MSP Music-Beta</div>
+                <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+                  <span data-app-version style="font-size:12px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:2px 12px;">v26.11.28</span>
+                  <span style="font-size:12px;color:var(--text-3);">Beta 预览版</span>
+                </div>
+                <p style="margin:12px 0 0;font-size:13px;line-height:1.9;color:var(--text-2);">
+                  本地优先的高品质音乐播放器。支持曲库管理、CUE 分轨、封面与歌词自动匹配、Bit-perfect 独占输出，以及网易云 / QQ 音乐流媒体播放与云端收藏同步。
+                </p>
+              </div>
+            </div>
+
+            <!-- 创作团队 -->
+            <div class="settings-card">
+              <div class="about-title">创作团队</div>
+              <div class="about-row"><span class="about-label">创作者</span><span class="about-value">laoddj</span></div>
+              <div class="about-row"><span class="about-label">屎山代码贡献量最多者</span><span class="about-value">NIKON</span></div>
+            </div>
+
+            <!-- 技术构建 -->
+            <div class="settings-card">
+              <div class="about-title">技术构建</div>
+              <div class="about-row"><span class="about-label">应用框架</span><span class="about-value">Electron · 原生 Web 技术</span></div>
+              <div class="about-row"><span class="about-label">音频引擎</span><span class="about-value">mpv · WASAPI 独占 / Bit-perfect</span></div>
+              <div class="about-row"><span class="about-label">元数据解析</span><span class="about-value">music-metadata · opencc-js</span></div>
+              <div class="about-row"><span class="about-label">曲库数据库</span><span class="about-value">SQLite（sql.js），扫描结果跨重启持久化</span></div>
+            </div>
+
+            <!-- 数据来源 -->
+            <div class="settings-card">
+              <div class="about-title">数据来源</div>
+              <div class="about-tags">
+                <span class="about-tag">QQ 音乐</span>
+                <span class="about-tag">网易云音乐</span>
+                <span class="about-tag">MusicBrainz</span>
+                <span class="about-tag">LRCLIB</span>
+                <span class="about-tag">bilibili</span>
+              </div>
+              <div style="margin-top:10px;font-size:12px;color:var(--text-3);line-height:1.8;">封面、歌词与流媒体数据均来自上述平台的公开接口。</div>
+            </div>
+
+            <!-- 相关链接 -->
+            <div class="settings-card">
+              <div class="about-title">相关链接</div>
+              <button class="about-link" type="button" data-href="https://github.com/sunji621/MSP-Music-Beta">
+                <span>GitHub 仓库</span>
+                <span class="about-link-url">github.com/sunji621/MSP-Music-Beta</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+              </button>
+              <button class="about-link" type="button" data-href="https://github.com/sunji621/MSP-Music-Beta/issues">
+                <span>问题反馈</span>
+                <span class="about-link-url">提交 Issue</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>
+              </button>
+            </div>
+
+            <!-- 声明 -->
+            <div style="font-size:12px;color:var(--text-3);line-height:2;text-align:center;padding:6px 16px 10px;">
+              本软件仅供个人学习与交流使用，不提供音乐资源的存储或下载服务。<br>
+              所有在线数据均来自公开接口，相关权利归原平台及版权方所有。<br>
+              © 2026 MSP Music-Beta · laoddj
+            </div>
+          </div>
+
+          <!-- 子页：运行日志 -->
+          <div class="sub-page" id="sub-logs" style="display: none;">
+            <div class="settings-card" style="padding: 0;">
+              <div class="log-toolbar">
+                <span class="log-status" id="log-status">就绪</span>
+                <div class="log-toolbar-actions">
+                  <label class="log-toggle">
+                    <input type="checkbox" id="log-autoscroll" checked>
+                    <span>自动跟随</span>
+                  </label>
+                  <label class="log-toggle">
+                    <input type="checkbox" id="log-filter-warn" checked>
+                    <span>警告</span>
+                  </label>
+                  <label class="log-toggle">
+                    <input type="checkbox" id="log-filter-error" checked>
+                    <span>错误</span>
+                  </label>
+                  <button class="fm-btn" id="log-copy-btn" title="复制全部日志到剪贴板">复制</button>
+                  <button class="fm-btn" id="log-clear-btn">清空</button>
+                </div>
+              </div>
+              <div class="log-viewer" id="log-viewer"></div>
+            </div>
+          </div>
+
+          </div><!-- /settings-detail -->
+        </div><!-- /settings-layout -->
+      </main>
+    </div>
+
+    <!-- 刮取进度圆圈（右上角悬浮，点击查看详情） -->
+    <div id="scrape-indicator" class="scrape-indicator" title="元数据刮取进度，点击查看详情">
+      <svg class="scrape-ring" viewBox="0 0 30 30">
+        <circle class="ring-bg" cx="15" cy="15" r="12.5"/>
+        <circle class="ring-fg" id="scrape-ring-fg" cx="15" cy="15" r="12.5"/>
+      </svg>
+      <span class="scrape-center-icon icon-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      </span>
+      <span class="scrape-center-icon icon-check">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      </span>
+    </div>
+    <div id="scrape-popover">
+      <div class="sp-head">
+        <span class="sp-title"><span class="sp-dot"></span>元数据刮取</span>
+        <button class="sp-close" id="scrape-pop-close" type="button" title="关闭">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sp-text" id="scrape-pop-text">正在补全封面与歌词…</div>
+      <div class="sp-track"><div class="sp-fill" id="scrape-pop-fill"></div></div>
+      <div class="sp-foot">
+        <span id="scrape-pop-status">进行中</span>
+        <span id="scrape-pop-count">0/0</span>
+      </div>
+    </div>
+
+    <!-- 关闭确认模态（最小化到托盘 / 直接退出） -->
+    <div id="close-modal" class="modal-mask">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="关闭 MSP Music-Beta">
+        <h3 class="modal-title">关闭 MSP Music-Beta</h3>
+        <p class="modal-desc">最小化到系统托盘后，音乐将继续播放。<br>你可以随时点击托盘图标恢复窗口。</p>
+        <label class="modal-check">
+          <input type="checkbox" id="close-remember">
+          <span class="mc-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+          <span class="mc-label">不再询问，始终最小化到托盘</span>
+        </label>
+        <div class="modal-actions">
+          <button class="modal-btn modal-btn-ghost" id="close-quit-btn" type="button">直接退出</button>
+          <button class="modal-btn modal-btn-primary" id="close-min-btn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            最小化到托盘
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 大曲库检测弹窗（扫描到超阈值歌曲数时弹出，遮罩点击不关闭） -->
+    <div id="large-library-modal" class="modal-mask">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="检测到大型曲库">
+        <h3 class="modal-title">检测到大型曲库</h3>
+        <p class="modal-desc" id="large-library-desc">您的曲库有 {count} 首歌曲。是否开始刮取元数据（封面、歌词等）？</p>
+        <div class="modal-actions">
+          <button class="modal-btn modal-btn-ghost" id="large-lib-later-btn" type="button">稍后再说</button>
+          <button class="modal-btn modal-btn-primary" id="large-lib-start-btn" type="button">开始刮取</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 底部控制栏 -->
+    <div id="player-bar">
+      <!-- 停靠列顶行 -->
+      <div id="dock-header">
+        <span class="dock-kicker">正在播放</span>
+        <div class="dock-h-actions">
+          <button class="dock-iconbtn" id="dock-lyrics-btn" title="全屏歌词" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+          </button>
+          <button class="dock-iconbtn" id="dock-collapse-btn" title="收起停靠列" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <!-- 进度条行 -->
+      <div id="seek-bar">
+        <span id="current-time">0:00</span>
+        <div id="progress-bar-bg">
+          <div id="progress-bar-fill"></div>
+        </div>
+        <span id="total-time">0:00</span>
+      </div>
+      <!-- 控制按钮行 -->
+      <div id="player-bar-row">
+      <div id="bar-left">
+        <div id="bar-cover">
+          <img id="bar-cover-img" src="" alt="">
+        </div>
+        <div id="bar-song-info">
+          <div id="bar-song-title">未选择歌曲</div>
+          <div id="bar-song-artist">—</div>
+        </div>
+        <button class="fav-btn" id="bar-fav-btn" title="收藏" style="display:none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </button>
+      </div>
+      <div id="bar-center">
+        <button class="ctrl-btn" id="mode-btn" title="播放模式">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 4v6h6"/>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+          </svg>
+        </button>
+        <button class="ctrl-btn" id="prev-btn" title="上一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 20L9 12l10-8v16zM5 19V5h2v14H5z"/></svg>
+        </button>
+        <button class="ctrl-btn play-btn" id="play-btn" title="播放">
+          <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button class="ctrl-btn" id="next-btn" title="下一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+        </button>
+        <button class="ctrl-btn" id="shuffle-btn" title="随机播放（右键切换随机范围：全部/专辑/艺术家）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 3 21 3 21 8"/>
+            <line x1="4" y1="20" x2="21" y2="3"/>
+            <polyline points="21 16 21 21 16 21"/>
+            <line x1="15" y1="15" x2="21" y2="21"/>
+            <line x1="4" y1="4" x2="9" y2="9"/>
+          </svg>
+          <span id="shuffle-scope-badge"></span>
+        </button>
+        <button class="ctrl-btn" id="ab-btn" title="AB 复读（依次设 A / B / 清除）">
+          <svg viewBox="0 0 24 24" fill="currentColor"><text x="12" y="16" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">AB</text></svg>
+        </button>
+        <button class="ctrl-btn" id="desktop-lyric-btn" title="桌面歌词">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 7v5l3 3"/></svg>
+        </button>
+        <button class="ctrl-btn" id="mini-btn" title="迷你播放器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="14" rx="2"/>
+            <rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+      </div>
+      <div id="bar-right">
+        <button class="ctrl-btn" id="sp-btn" title="信号路径">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12h3l2-7 4 14 3-9 2 4h6"/>
+          </svg>
+        </button>
+        <div id="volume-container">
+          <button class="ctrl-btn" id="mute-btn" title="静音">
+            <svg id="volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            </svg>
+          </button>
+          <input type="range" id="volume-slider" min="0" max="1" step="0.01" value="0.8">
+        </div>
+      </div>
+      <div id="dock-queue-wrap">
+        <div id="dock-queue-head">播放队列</div>
+        <div id="dock-queue"></div>
+      </div>
+      </div>
+    </div>
+
+    <!-- 停靠列收起态：底部迷你播放条 -->
+    <div id="dock-mini">
+      <img id="dm-cover" alt="">
+      <div id="dm-info">
+        <div id="dm-title">未在播放</div>
+        <div id="dm-artist">—</div>
+      </div>
+      <button class="dm-btn" id="dm-prev" title="上一首" type="button">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 20L9 12l10-8v16zM5 19V5h2v14H5z"/></svg>
+      </button>
+      <button class="dm-btn" id="dm-play" title="播放/暂停" type="button">
+        <svg id="dm-play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <button class="dm-btn" id="dm-next" title="下一首" type="button">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+      </button>
+      <div id="dm-seek">
+        <span id="dm-cur">0:00</span>
+        <div id="dm-bg"><div id="dm-fill"></div></div>
+        <span id="dm-total">0:00</span>
+      </div>
+      <button class="dm-btn" id="dm-expand" title="展开停靠列" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+      </button>
+    </div>
+
+    <!-- 信号路径面板（播放栏弹出） -->
+    <div id="signal-panel" style="display:none;"></div>
+
+    <!-- Morph 播放器（迷你 ⇆ 全屏，移植自 PlayerSurface） -->
+    <div id="morph-player">
+      <div id="mp-card">
+        <!-- 迷你内容（封面为共享元素，左侧预留 66px） -->
+        <div id="mp-mini">
+          <div id="mp-mini-info">
+            <div id="mp-mini-title">—</div>
+            <div id="mp-mini-artist">—</div>
+          </div>
+          <button class="mp-mini-btn" id="mp-mini-play" title="播放/暂停">
+            <svg id="mp-mini-play-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button class="mp-mini-btn mp-mini-next" id="mp-mini-next" title="下一首">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+          </button>
+        </div>
+
+        <!-- 全屏内容 -->
+        <div id="mp-full">
+          <button class="mp-iconbtn" id="mp-chevron" title="收起播放器">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="mp-navtitle">正在播放</div>
+
+          <div id="mp-titleblock">
+            <div id="mp-title">—</div>
+            <div id="mp-artist-row">
+              <span id="mp-artist">—</span>
+              <button id="mp-fav" title="收藏">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="mp-seekwrap">
+            <div id="mp-seektrack">
+              <div id="mp-seekrail"></div>
+              <div id="mp-seekfill"></div>
+              <div id="mp-seekknob"></div>
+            </div>
+            <div id="mp-times"><span id="mp-cur">0:00</span><span id="mp-total">0:00</span></div>
+          </div>
+
+          <div id="mp-mainctrl">
+            <button class="mp-ctrl s44" id="mp-shuffle" title="随机播放">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+            </button>
+            <button class="mp-ctrl s52" id="mp-prev" title="上一首">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M19 20L9 12l10-8v16zM5 19V5h2v14H5z"/></svg>
+            </button>
+            <button id="mp-play-main" title="播放/暂停">
+              <svg id="mp-play-main-icon" width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button class="mp-ctrl s52" id="mp-next" title="下一首">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+            </button>
+            <button class="mp-ctrl s44" id="mp-mode" title="播放模式">
+              <svg id="mp-mode-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            </button>
+          </div>
+
+          <div id="mp-bottomtools">
+            <button class="mp-tool" id="mp-tool-queue">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              队列
+            </button>
+            <button class="mp-tool" id="mp-tool-lyrics">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+              歌词
+            </button>
+            <button class="mp-tool" id="mp-tool-more">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+              更多
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 唯一共享封面（迷你 44/r8 ⇆ 全屏大封面/r32）；不写空 src，避免未打开时显示碎图占位 -->
+      <div id="mp-cover"><img id="mp-cover-img" alt=""></div>
+    </div>
+
+    <!-- 底部 Sheet（队列 / 更多） -->
+    <div id="mp-sheet">
+      <div id="mp-sheet-dim"></div>
+      <div id="mp-sheet-panel">
+        <div id="mp-sheet-grabber"></div>
+        <div id="mp-sheet-title"></div>
+        <div id="mp-sheet-body"></div>
+      </div>
+    </div>
+
+    <!-- 全屏歌词模式（应用内全屏） -->
+    <div id="fullscreen-lyrics">
+      <!-- 顶部窗口控制：系统全屏 / 关闭 -->
+      <div id="fs-topbar">
+        <button class="fs-top-btn" id="fs-top-fullscreen" title="全屏" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+        <button class="fs-top-btn fs-top-close" id="fs-top-close" title="关闭" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <!-- 虚化封面背景（自定义背景激活时显示用户背景，否则显示当前歌曲封面） -->
+      <div id="fs-bg"><img id="fs-bg-img" src="" alt=""><video id="fs-bg-video" muted loop playsinline></video><div id="fs-bg-overlay"></div></div>
+
+      <!-- MV 视频层（背景之上、歌词之下，静音播放） -->
+      <video id="fs-mv-video" muted playsinline></video>
+      <!-- 独立视频模式（bilibili 视频，有声）顶部信息签 -->
+      <div id="fs-video-chip">
+        <div class="fs-video-chip-text">
+          <div id="fs-video-chip-title"></div>
+          <div id="fs-video-chip-author"></div>
+        </div>
+      </div>
+      <!-- 独立视频模式底部数据：播放量 / 点赞 / 投币（视频画面下方空白处） -->
+      <div id="fs-video-stats">
+        <span class="vstat-pill" id="vstat-view">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <b id="vstat-view-num">–</b>
+        </span>
+        <span class="vstat-pill" id="vstat-like">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>
+          <b id="vstat-like-num">–</b>
+        </span>
+        <span class="vstat-pill" id="vstat-coin">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9.2 9.6c0-1 1.2-1.7 2.8-1.7s2.8.7 2.8 1.7-1.3 1.6-2.8 1.6-2.8.6-2.8 1.6 1.2 1.7 2.8 1.7 2.8-.7 2.8-1.7"/></svg>
+          <b id="vstat-coin-num">–</b>
+        </span>
+      </div>
+      <!-- 独立视频模式加载/错误提示 -->
+      <div id="fs-video-msg">
+        <div class="fs-video-msg-spin" id="fs-video-msg-spin"></div>
+        <div id="fs-video-msg-text"></div>
+        <button id="fs-video-msg-back" type="button">退出视频</button>
+      </div>
+      <!-- 弹幕层（覆盖视频之上，仅视频模式） -->
+      <div id="fs-danmaku-layer"></div>
+      <!-- 评论面板（右侧滑出，仅视频模式） -->
+      <div id="fs-comment-panel">
+        <div id="fs-comment-head">
+          <span>评论</span>
+          <button id="fs-comment-close" type="button" title="关闭评论">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div id="fs-comment-list"></div>
+      </div>
+
+      <!-- 左列：封面 + 控件 -->
+      <div id="fs-left">
+        <div id="fs-cover">
+          <img id="fs-cover-img" src="" alt="" style="display:none;">
+          <div id="fs-cover-placeholder" style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;">
+            <img class="default-cover" src="default_cover.png" alt="" style="width:100%;height:100%;object-fit:cover;">
+          </div>
+        </div>
+        <div id="fs-song-info">
+          <div id="fs-song-title">—</div>
+          <div id="fs-song-artist">—</div>
+        </div>
+        <!-- 全屏控件 -->
+        <div id="fs-controls">
+          <button class="fs-ctrl" id="fs-prev-btn" title="上一首">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 20L9 12l10-8v16zM5 19V5h2v14H5z"/></svg>
+          </button>
+          <button class="fs-ctrl fs-play" id="fs-play-btn" title="播放/暂停">
+            <svg id="fs-play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button class="fs-ctrl" id="fs-next-btn" title="下一首">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+          </button>
+          <button class="fs-ctrl" id="fs-mv-btn" title="播放 MV">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+          </button>
+          <button class="fs-ctrl" id="fs-ab-btn" title="AB 复读（依次设 A / B / 清除）">
+            <svg viewBox="0 0 24 24" fill="currentColor"><text x="12" y="16" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">AB</text></svg>
+          </button>
+        </div>
+        <!-- 全屏进度条 -->
+        <div id="fs-seek-bar">
+          <span id="fs-current-time">0:00</span>
+          <div id="fs-progress-bar-bg">
+            <div id="fs-progress-bar-fill"></div>
+          </div>
+          <span id="fs-total-time">0:00</span>
+        </div>
+        <!-- 全屏音量 -->
+        <div id="fs-volume-row">
+          <button class="fs-ctrl fs-vol-btn" id="fs-mute-btn" title="静音">
+            <svg id="fs-volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            </svg>
+          </button>
+          <input type="range" id="fs-volume-slider" min="0" max="1" step="0.01" value="0.8" title="音量">
+        </div>
+      </div>
+
+      <!-- 右列：歌词 -->
+      <div id="fs-lyrics-container">
+        <div id="fs-no-lyrics">暂无歌词</div>
+      </div>
+
+      <!-- MV 播放控制条（底部弹出） -->
+      <div id="fs-mv-bar">
+        <!-- 按钮行 -->
+        <div id="fs-mv-bar-row">
+          <div id="fs-mv-bar-left">
+            <button class="mv-bar-btn" id="fs-mv-bar-fav" title="收藏">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            </button>
+          </div>
+          <div id="fs-mv-bar-center">
+            <button class="mv-bar-btn" id="fs-mv-bar-prev" title="上一首">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 20L9 12l10-8v16zM5 19V5h2v14H5z"/></svg>
+            </button>
+            <button class="mv-bar-btn mv-bar-play" id="fs-mv-bar-play" title="播放/暂停">
+              <svg id="fs-mv-bar-play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button class="mv-bar-btn" id="fs-mv-bar-next" title="下一首">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4zm12 0h2v16h-2V4z"/></svg>
+            </button>
+          </div>
+          <div id="fs-mv-bar-right">
+            <button class="mv-bar-btn" id="fs-mv-bar-pick" title="选择 MV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z"/><path d="m6.2 5.3 3.1 3.9"/><path d="m12.4 3.4 3.1 4"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            </button>
+            <button class="mv-bar-btn" id="fs-mv-bar-danmaku" title="弹幕开关">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="9" x2="13" y2="9"/><line x1="6" y1="13" x2="11" y2="13"/><path d="M16 8.5v5l3.5-2.5z" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <button class="mv-bar-btn" id="fs-mv-bar-comment" title="评论">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            </button>
+            <button class="mv-bar-btn" id="fs-mv-bar-mute" title="静音">
+              <svg id="fs-mv-bar-volume-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              </svg>
+            </button>
+            <input type="range" id="fs-mv-bar-volume" min="0" max="1" step="0.01" value="0.8">
+            <button class="mv-bar-btn" id="fs-mv-bar-hide" title="隐藏控制栏（移动鼠标可唤出）">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button class="mv-bar-btn" id="fs-mv-bar-close-mv" title="关闭 MV">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/><line x1="6" y1="9" x2="6" y2="15" stroke-width="2"/></svg>
+            </button>
+          </div>
+        </div>
+        <!-- 进度条行 -->
+        <div id="fs-mv-bar-seek">
+          <span id="fs-mv-bar-cur">0:00</span>
+          <div id="fs-mv-bar-progress">
+            <div id="fs-mv-bar-fill"></div>
+          </div>
+          <span id="fs-mv-bar-total">0:00</span>
+        </div>
+      </div>
+
+      <!-- MV 候选选择面板：手动挑选 B站 搜索到的 MV 来源 -->
+      <div id="fs-mv-picker-scrim"></div>
+      <div id="fs-mv-picker" role="dialog" aria-label="选择 MV">
+        <div id="fs-mv-picker-head">
+          <div id="fs-mv-picker-title">选择 MV</div>
+          <div id="fs-mv-picker-searchwrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="fs-mv-picker-input" type="text" placeholder="搜索 B站 MV，回车搜索" spellcheck="false">
+          </div>
+          <div id="fs-mv-picker-actions">
+            <button class="mv-pick-icon-btn" id="fs-mv-picker-retry" title="按当前歌曲重新搜索" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+            <button class="mv-pick-icon-btn" id="fs-mv-picker-close" title="关闭" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="fs-mv-picker-list"></div>
+      </div>
+    </div>
+
+    <!-- 全屏切换按钮 -->
+    <button id="fs-btn" title="全屏">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+      </svg>
+    </button>
+
+    <!-- 新手引导（首次启动） -->
+    <div id="onboarding">
+      <div class="ob-blob ob-blob-1"></div>
+      <div class="ob-blob ob-blob-2"></div>
+      <div class="ob-blob ob-blob-3"></div>
+      <div class="ob-card">
+        <div class="ob-head">
+          <div class="ob-brand">
+            <span class="ob-brand-logo">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            </span>
+            MSP Music-Beta
+          </div>
+          <button class="ob-skip" id="ob-skip" type="button">跳过设置</button>
+        </div>
+        <div class="ob-viewport">
+          <div class="ob-track" id="ob-track">
+
+            <!-- ① 欢迎 -->
+            <div class="ob-slide">
+              <div class="ob-welcome">
+                <div class="ob-welcome-logo">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                </div>
+                <h2>欢迎使用 MSP Music-Beta</h2>
+                <p>你的本地音乐世界。自动匹配封面与歌词、个性化背景与透明度、系统托盘后台播放——花一分钟完成初始设置吧。</p>
+                <div class="ob-feats">
+                  <span class="ob-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>自动刮取封面歌词</span>
+                  <span class="ob-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>深浅色 + 自定义背景</span>
+                  <span class="ob-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>托盘后台播放</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- ② 主题 -->
+            <div class="ob-slide">
+              <h2>选择你喜欢的主题</h2>
+              <div class="ob-desc">可以随时在「设置 → 个性化」中切换，设置后立即生效。</div>
+              <div class="ob-theme-grid">
+                <button class="ob-theme-card active" id="ob-theme-light" type="button">
+                  <div class="ob-theme-preview ob-tp-light">
+                    <div class="ob-tp-side">
+                      <div class="ob-tp-line accent" style="width:80%"></div>
+                      <div class="ob-tp-line" style="width:60%"></div>
+                      <div class="ob-tp-line" style="width:70%"></div>
+                    </div>
+                    <div class="ob-tp-main">
+                      <div class="ob-tp-line accent" style="width:50%; margin-bottom:8px"></div>
+                      <div class="ob-tp-line" style="width:90%"></div>
+                      <div class="ob-tp-line" style="width:75%; margin-top:6px"></div>
+                    </div>
+                  </div>
+                  <div class="ob-theme-name">浅色模式
+                    <span class="ob-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" sTroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                  </div>
+                </button>
+                <button class="ob-theme-card" id="ob-theme-dark" type="button">
+                  <div class="ob-theme-preview ob-tp-dark">
+                    <div class="ob-tp-side">
+                      <div class="ob-tp-line accent" style="width:80%"></div>
+                      <div class="ob-tp-line" style="width:60%"></div>
+                      <div class="ob-tp-line" style="width:70%"></div>
+                    </div>
+                    <div class="ob-tp-main">
+                      <div class="ob-tp-line accent" style="width:50%; margin-bottom:8px"></div>
+                      <div class="ob-tp-line" style="width:90%"></div>
+                      <div class="ob-tp-line" style="width:75%; margin-top:6px"></div>
+                    </div>
+                  </div>
+                  <div class="ob-theme-name">深色模式
+                    <span class="ob-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <!-- ③ 音乐文件夹 -->
+            <div class="ob-slide">
+              <h2>添加你的音乐文件夹</h2>
+              <div class="ob-desc">选择存放音乐的文件夹，MSP Music-Beta 会自动扫描其中的歌曲并匹配封面、歌词。可以添加多个，也可以稍后再设置。</div>
+              <button class="ob-folder-btn" id="ob-add-folder" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                选择文件夹
+              </button>
+              <div class="ob-dirs" id="ob-dirs"></div>
+            </div>
+
+            <!-- ④ 关闭行为 -->
+            <div class="ob-slide">
+              <h2>关闭主窗口时？</h2>
+              <div class="ob-desc">选择点击右上角关闭按钮时的行为，之后可在「设置 → 播放设置」中修改。</div>
+              <div class="seg-group" style="flex-direction: column; gap: 10px;">
+                <button class="seg-btn" id="ob-close-ask" type="button" style="flex-direction: row; justify-content: flex-start; padding: 14px 16px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                  <span style="margin-left: 4px;">每次询问我</span>
+                </button>
+                <button class="seg-btn active" id="ob-close-tray" type="button" style="flex-direction: row; justify-content: flex-start; padding: 14px 16px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span style="margin-left: 4px;">最小化到托盘，音乐继续播放</span>
+                </button>
+                <button class="seg-btn" id="ob-close-quit" type="button" style="flex-direction: row; justify-content: flex-start; padding: 14px 16px;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                  <span style="margin-left: 4px;">直接退出程序</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- ⑤ 完成 -->
+            <div class="ob-slide">
+              <div class="ob-done">
+                <div class="ob-done-check">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </div>
+                <h2>一切就绪！</h2>
+                <p>你的专属音乐空间已准备好。封面和歌词会在后台自动匹配，点击下方按钮开始聆听吧。</p>
+              </div>
+            </div>
+
+          </div>
+        </div>
+        <div class="ob-foot">
+          <div class="ob-dots" id="ob-dots"></div>
+          <div class="ob-nav">
+            <button class="ob-btn" id="ob-back" type="button" style="display:none;">上一步</button>
+            <button class="ob-btn ob-btn-primary" id="ob-next" type="button">
+              <span class="ob-next-label">开始设置</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 加载遮罩 -->
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+    </div>
+
+    <!-- 隐藏的 Audio 元素 -->
+    <audio id="audio-element" preload="auto"></audio>
+  </div>
+
+  
+
+  <script src="dist/renderer.js?v=26.12.12"></script>
+</body>
+</html>

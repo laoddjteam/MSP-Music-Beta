@@ -2897,11 +2897,19 @@ import { scoreMvResults } from '../lib/match.mjs';
       playlistData.forEach((item, idx) => {
         const album = (item.meta && item.meta.album) || (item.cue ? (item.cueAlbum || '未知专辑') : '未知专辑');
         const artist = (item.meta && item.meta.artist) || (item.cue ? (item.cueArtist || '未知歌手') : '未知歌手');
-        const key = `${album}__${artist}`;
-        if (!map.has(key)) map.set(key, { key, album, artist, items: [] });
-        map.get(key).items.push({ item, idx });
+        // 归一化专辑名（trim/压空格/小写）：同一专辑因标签写法差异不再分裂；合辑（同专辑多歌手）合并为一组
+        const key = String(album).trim().replace(/\s+/g, ' ').toLowerCase();
+        if (!map.has(key)) map.set(key, { key, album: String(album).trim(), artists: new Map(), items: [] });
+        const g = map.get(key);
+        g.artists.set(artist, (g.artists.get(artist) || 0) + 1);
+        g.items.push({ item, idx });
       });
       const groups = [...map.values()];
+      // 显示歌手：按出现次数排序，最多展示 3 位
+      groups.forEach((g) => {
+        const arr = [...g.artists.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+        g.artist = arr.length > 3 ? arr.slice(0, 3).join('/') + ' 等' : arr.join('/');
+      });
       // 未知专辑排最后，其余按专辑名排序
       groups.sort((a, b) => {
         if (a.album === '未知专辑' && b.album !== '未知专辑') return 1;

@@ -1,0 +1,26 @@
+{
+  "id": "com.msp.bilibili",
+  "name": "B 站视频源",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "minAppVersion": "26.11.28",
+  "author": "MSP Music",
+  "license": "GPL-3.0",
+  "description": "把 B 站的搜索、热门与视频播放地址能力做成独立插件，通过隔离进程与受控 HTTP 代理工作，不接触宿主账号 Cookie。",
+  "runtime": "isolated",
+  "main": "main.js",
+  "permissions": [
+    "sources:provide",
+    "http:proxy:api.bilibili.com"
+  ],
+  "contributes": {
+    "sources": [
+      {
+        "id": "bilibili",
+        "title": "哔哩哔哩",
+        "kind": "video",
+        "methods": ["sources.search", "sources.resolveStream"]
+      }
+    ]
+  }
+}
