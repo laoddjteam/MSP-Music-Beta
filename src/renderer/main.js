@@ -8651,7 +8651,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       slLibraryLoading = true;
       count.textContent = '加载中…';
       try {
-        const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks' });
+        const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks?limit=1000' });
         if (r && r.status === 200 && r.data && Array.isArray(r.data.tracks)) {
           slServerLibraryTracks = r.data.tracks;
           renderServerLibrary();
@@ -10877,7 +10877,7 @@ import { scoreMvResults } from '../lib/match.mjs';
             if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(host) || /^localhost(:\d+)?$/i.test(host)) return 'http://' + v;
             return 'https://' + v;
           })();
-          const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks' });
+          const r = await electronAPI.mspRequest({ path: '/api/v1/library/tracks?limit=1000' });
           if (r.status === 200 && Array.isArray(r.data && r.data.tracks)) serverTracks = r.data.tracks;
         }
       } catch { serverTracks = []; }
@@ -11573,7 +11573,7 @@ import { scoreMvResults } from '../lib/match.mjs';
     showStep('library');
     statusEl.textContent = '正在读取服务器曲库…';
     if (!api.serverRequest) return fail('当前版本不支持服务器连接');
-    var r = await api.serverRequest({ path: '/api/v1/library/tracks?limit=200' });
+    var r = await api.serverRequest({ path: '/api/v1/library/tracks?limit=1000' });
     if (r.status !== 200 || !r.data || !r.data.tracks) {
       return fail((r.data && r.data.error && r.data.error.message) || '读取曲库失败');
     }

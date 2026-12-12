@@ -29,7 +29,7 @@
     "productName": "MSPMusic Beta",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release-v26.12.12-r3"
+      "output": "release-v26.12.12-final2"
     },
     "files": [
       "main.js",
@@ -78,7 +78,7 @@
       "icon": "build/icon.ico"
     },
     "nsis": {
-      "oneClick": true,
+      "oneClick": false,
       "perMachine": false,
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
@@ -87,7 +87,9 @@
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "shortcutName": "MSP Music Beta",
-      "artifactName": "MSPMusic-Beta-Setup-${version}.${ext}"
+      "artifactName": "MSPMusic-Beta-Setup-${version}.${ext}",
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true
     },
     "linux": {
       "target": [
