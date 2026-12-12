@@ -20,7 +20,7 @@ const nativeEngine = require('./native-engine');
 // 默认 mpv；用户可在设置里切换到自研 Rust 引擎，随时回退
 let engineKind = 'mpv';
 let activeEngine = mpvEngine;
-function setEngineKind(kind) {
+function setEngineKind(kind, byDsd = false) {
   const next = kind === 'native' ? nativeEngine : mpvEngine;
   const prev = activeEngine;
   if (next === prev) return engineKind;
@@ -29,6 +29,7 @@ function setEngineKind(kind) {
   activeEngine = next;
   engineKind = next === nativeEngine ? 'native' : 'mpv';
   bindEngineEvents(activeEngine);
+  if (!byDsd) kindForcedByDsd = false; // 用户手动切换时清除 DSD 强制状态
   try { fs.writeFileSync(path.join(app.getPath('userData'), 'engine-kind.json'), JSON.stringify({ kind: engineKind })); } catch {}
   return engineKind;
 }
@@ -4800,8 +4801,21 @@ ipcMain.handle('engine:status', () => {
   return { ...s, kind: engineKind, nativeAvailable: nativeEngine.available() };
 });
 ipcMain.handle('engine:devices', () => activeEngine.listDevices());
+let kindForcedByDsd = false;
 ipcMain.handle('engine:play', async (_e, opts) => {
   const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
+  // DSF/DFF（DSD）只有 mpv 能解码（symphonia 不支持）——强制走 mpv 引擎，
+  // 非 DSD 曲目播放时自动恢复用户选择的引擎类型
+  const extDsd = path.extname(file || '').toLowerCase() === '.dsf' || path.extname(file || '').toLowerCase() === '.dff';
+  if (extDsd && engineKind !== 'mpv') {
+    setEngineKind('mpv', true);
+    kindForcedByDsd = true;
+    engineDebugLog('DSD 文件 → 临时切换 mpv 引擎（native 不支持 DSD 解码）');
+  } else if (!extDsd && kindForcedByDsd && engineKind === 'mpv') {
+    setEngineKind('native', true);
+    kindForcedByDsd = false;
+    engineDebugLog('DSD 播放结束，恢复 native 引擎');
+  }
   engineDebugLog(`play: kind=${engineKind} exclusive=${exclusive} device=${device || 'auto'} file=${file}`);
   try {
     if (device) await activeEngine.useDevice(device);
