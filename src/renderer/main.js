@@ -2891,14 +2891,19 @@ import { scoreMvResults } from '../lib/match.mjs';
     // ── 专辑 ──
     let currentAlbumKey = null;
 
-    /** 将歌曲按 专辑+歌手 分组，返回 [{key, album, artist, items:[{item, idx}]}] */
+    /** 专辑名归一化：常见异体字归并（萧邦=肖邦 等） */
+    function normalizeAlbumKey(album) {
+      return String(album || '').trim().replace(/\s+/g, ' ').toLowerCase()
+        .replace(/萧/g, '肖').replace(/樑/g, '梁').replace(/昇/g, '升');
+    }
+    /** 将歌曲按专辑分组（合辑合并） */
     function groupAlbums() {
       const map = new Map();
       playlistData.forEach((item, idx) => {
         const album = (item.meta && item.meta.album) || (item.cue ? (item.cueAlbum || '未知专辑') : '未知专辑');
         const artist = (item.meta && item.meta.artist) || (item.cue ? (item.cueArtist || '未知歌手') : '未知歌手');
-        // 归一化专辑名（trim/压空格/小写）：同一专辑因标签写法差异不再分裂；合辑（同专辑多歌手）合并为一组
-        const key = String(album).trim().replace(/\s+/g, ' ').toLowerCase();
+        // 归一化专辑名：trim/压空格/小写 + 常见异体字（萧/肖）归并
+        const key = normalizeAlbumKey(album);
         if (!map.has(key)) map.set(key, { key, album: String(album).trim(), artists: new Map(), items: [] });
         const g = map.get(key);
         g.artists.set(artist, (g.artists.get(artist) || 0) + 1);
@@ -3294,23 +3299,7 @@ import { scoreMvResults } from '../lib/match.mjs';
           renderSearchResults();
         } catch (e) { /* ignore */ }
       })();
-      for (const source of ['youtube', 'spotify']) {
-        (async () => {
-          try {
-            const songs = await (source === 'youtube'
-              ? electronAPI.youtubeSearch(query) : electronAPI.spotifySearch(query));
-            if (currentSearchQuery !== query) return;
-            songs.forEach(s => allSearchResults.push({ source,
-              item: { path: source + ':' + s.id, name: s.name,
-                meta: { title: s.name, artist: s.artist, album: s.album, coverUrl: s.cover,
-                  duration: s.duration } }, realIdx: -1, song: s }));
-          } catch (e) {
-            if (currentSearchQuery !== query) return;
-            officialSearchErrors[source] = String(e.message || e).replace(/^Error(?::| invoking remote method[^:]*:)\s*/, '');
-          }
-          renderSearchResults();
-        })();
-      }
+      // YouTube / Spotify 国内不可用，已移除搜索调用（handler 保留）
     }
 
     // 平台筛选按钮切换
