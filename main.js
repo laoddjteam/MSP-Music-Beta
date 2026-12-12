@@ -4811,7 +4811,8 @@ ipcMain.handle('engine:status', () => {
 ipcMain.handle('engine:devices', () => activeEngine.listDevices());
 let kindForcedByDsd = false;
 ipcMain.handle('engine:play', async (_e, opts) => {
-  const { path: file, exclusive = true, softvol, device, start, end } = opts || {};
+  const { path: file, softvol, device, start, end } = opts || {};
+  let exclusive = opts && typeof opts.exclusive === 'boolean' ? opts.exclusive : true;
   // DSF/DFF（DSD）只有 mpv 能解码（symphonia 不支持）——强制走 mpv 引擎，
   // 非 DSD 曲目播放时自动恢复用户选择的引擎类型
   const extDsd = path.extname(file || '').toLowerCase() === '.dsf' || path.extname(file || '').toLowerCase() === '.dff';

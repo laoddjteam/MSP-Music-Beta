@@ -1683,7 +1683,8 @@ import { scoreMvResults } from '../lib/match.mjs';
     function artistGroupKey(name) {
       const n = String(name || '').trim();
       const stripped = n.replace(/\s*[（(][^）)]*[)）]\s*$/g, '').trim();
-      return stripped || n;
+      // 小写化归并：BEYOND / Beyond / beyond 视为同一歌手
+      return (stripped || n).toLowerCase();
     }
     function renderArtists() {
       const listEl = $('artists-list');
@@ -1693,12 +1694,18 @@ import { scoreMvResults } from '../lib/match.mjs';
       playlistData.forEach((item, idx) => {
         const raw = (item.meta && item.meta.artist) || '未知歌手';
         const key = artistGroupKey(raw);
-        (byArtist[key] = byArtist[key] || { name: key, items: [], albums: new Set() });
+        (byArtist[key] = byArtist[key] || { variants: {}, items: [], albums: new Set() });
+        byArtist[key].variants[raw] = (byArtist[key].variants[raw] || 0) + 1;
         byArtist[key].items.push({ item, idx });
         const al = (item.meta && item.meta.album) || '';
         if (al) byArtist[key].albums.add(al);
       });
-      const list = Object.values(byArtist).sort((x, y) => y.items.length - x.items.length);
+      const list = Object.values(byArtist);
+      // 显示名：取该歌手出现次数最多的原始写法（保留用户标签的大小写风格）
+      list.forEach((g) => {
+        g.name = Object.entries(g.variants).sort((a, b) => b[1] - a[1])[0][0];
+      });
+      list.sort((x, y) => y.items.length - x.items.length);
       $('artists-count').textContent = list.length + ' 位歌手';
       listEl.innerHTML = '';
       if (!list.length) {
