@@ -5333,6 +5333,8 @@ ipcMain.handle('spotify-search', async (_e, keyword) => {
     duration: Math.round((s.duration_ms || 0) / 1000) }));
 });
 ipcMain.handle('spotify-control', async (_e, action, value) => {
+  // Spotify / YouTube 国内不可用——统一返回不可用，避免历史缓存的条目触发报错刷屏
+  return { ok: false, unavailable: true, reason: 'Spotify 国内不可用' };
   if (action === 'play') {
     if (!/^spotify:track:[A-Za-z0-9]{22}$/.test(value)) throw new Error('Spotify 曲目无效');
     await spotifyRequest('put', '/me/player/play', { uris: [value] });

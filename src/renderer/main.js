@@ -3701,7 +3701,11 @@ import { scoreMvResults } from '../lib/match.mjs';
         } catch (e) { barSongTitle.textContent = song.name + '（播放器加载失败）'; console.warn(e); }
       } else {
         try {
-          await electronAPI.spotifyControl('play', song.uri);
+          const sp = await electronAPI.spotifyControl('play', song.uri);
+          if (sp && sp.unavailable) {
+            barSongTitle.textContent = song.name + '（Spotify 国内不可用）';
+            return;
+          }
           if (token !== onlinePlaySeq) return;
           isPlaying = true;
           updatePlayBtn();
@@ -3718,8 +3722,7 @@ import { scoreMvResults } from '../lib/match.mjs';
             } catch (e) { console.warn('Spotify 状态获取失败:', e); }
           }, 2500);
         } catch (e) {
-          barSongTitle.textContent = song.name + '（请先打开 Spotify 播放设备）';
-          console.warn('Spotify 播放失败:', e);
+          barSongTitle.textContent = song.name + '（Spotify 国内不可用）';
         }
       }
     }
