@@ -32,9 +32,15 @@ if (styles.length || scripts.length) {
     html = html.replace('</head>', '  <link rel="stylesheet" href="dist/app.css">\n</head>');
   }
   html = html.replace('</body>', '  <script src="dist/renderer.js"></script>\n</body>');
-  fs.writeFileSync(htmlPath, html, 'utf8');
   console.log(`[build:ui] extracted ${scripts.length} script block(s), ${styles.length} style block(s)`);
 }
+
+// 版本化资源参数（无条件执行）：升级后 Electron 磁盘缓存里的旧 CSS/JS 自动失效
+let ver = '';
+try { ver = '?v=' + JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version; } catch { /* ignore */ }
+html = html.replace('href="dist/app.css"', `href="dist/app.css${ver}"`);
+html = html.replace('src="dist/renderer.js"', `src="dist/renderer.js${ver}"`);
+fs.writeFileSync(htmlPath, html, 'utf8');
 
 if (!fs.existsSync(jsSource)) throw new Error(`缺少 ${jsSource}，请先运行一次提取`);
 

@@ -9476,11 +9476,40 @@ import { scoreMvResults } from '../lib/match.mjs';
         const en = cueEndOf(it);
         if (en != null && (!Number.isFinite(audio.duration) || en < audio.duration)) return;
       }
+      // 自然播完：清除本曲断点（下次播放从头开始，避免残留末尾断点）
+      if (currentIndex >= 0 && playlistData[currentIndex]) {
+        try { delete resumePositions[songKey(playlistData[currentIndex])]; persistPositions(); } catch { /* ignore */ }
+      }
       if (playMode === 'single') {
         seekRelative(0);
-        audio.play().then(() => { isPlaying = true; updatePlayBtn(); }).catch(() => {});
+        audio.play().then(() => { isPlaying = true; updatePlayBtn(); }).catch(() => {
+          // 直接重放失败（服务器流过期 / 媒体源异常）：重新走 playSong 换取新签名流
+          if (currentIndex >= 0) playSong(currentIndex);
+          else { isPlaying = false; updatePlayBtn(); }
+        });
       } else {
         playNext();
+      }
+    });
+
+    // 媒体错误：服务器流过期 / 文件被移动 / 解码失败——静默卡死的常见来源
+    audio.addEventListener('error', () => {
+      const err = audio.error;
+      if (!err) return;
+      if (err.code === MediaError.MEDIA_ERR_ABORTED) return; // 切歌时的正常中断
+      if (activeOfficialSource) return;                        // 在线平台通路有自己的错误处理
+      if (currentIndex < 0 || !playlistData[currentIndex]) return;
+      const it = playlistData[currentIndex];
+      console.warn('[audio-error]', err.code, err.message || '');
+      if (playMode === 'single' && it.server) {
+        // 单曲循环 + 服务器歌曲：重新签名重放
+        playSong(currentIndex);
+      } else if (it.server) {
+        showToast && showToast('《' + ((it.meta && it.meta.title) || it.name) + '》播放失败，已跳下一首');
+        playNext();
+      } else {
+        isPlaying = false; updatePlayBtn();
+        showToast && showToast('《' + ((it.meta && it.meta.title) || it.name) + '》无法播放：' + (err.message || '媒体错误'));
       }
     });
 
@@ -10843,6 +10872,7 @@ import { scoreMvResults } from '../lib/match.mjs';
       await preloadServerCovers();
       // 已缓存的服务器曲目：水合缓存路径（下次播放自动走引擎 Bit-perfect）
       if (electronAPI.serverCacheLookup) {
+
         for (const it of playlistData) {
           if (!it.server) continue;
           try { const st = await electronAPI.serverCacheLookup(it.serverId); if (st && st.cached) { it.cachedPath = st.path; it.ext = st.ext || it.ext; } } catch { /* ignore */ }

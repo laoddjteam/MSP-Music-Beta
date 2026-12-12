@@ -4156,10 +4156,29 @@ function createWindow() {
   mainWindow.webContents.on('console-message', (_e, level, message, line, sourceId) => {
     if (level >= 2) console.log(`[renderer:${level}] ${message} (${sourceId}:${line})`);
   });
+  // 渲染进程崩溃/无响应自愈：延迟自动重载窗口，避免"白屏/按钮全失灵"只能手动重启
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[renderer-gone]', JSON.stringify(details));
+    if (details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      try {
+        if (!mainWindow.isDestroyed()) {
+          console.warn('[renderer-gone] 自动重载窗口');
+          mainWindow.webContents.reload();
+        }
+      } catch { /* ignore */ }
+    }, 1200);
   });
-  mainWindow.webContents.on('unresponsive', () => console.error('[renderer] unresponsive'));
+  let unresponsiveWarned = 0;
+  mainWindow.webContents.on('unresponsive', () => {
+    console.error('[renderer] unresponsive');
+    // 无响应超过一次时提示用户（卡死多为同步长任务；自动 reload 会丢上下文，仅在连续多次时强制恢复）
+    unresponsiveWarned++;
+    if (unresponsiveWarned >= 3) {
+      unresponsiveWarned = 0;
+      try { if (!mainWindow.isDestroyed()) { console.warn('[renderer] unresponsive 连续触发，强制重载'); mainWindow.webContents.reload(); } } catch { /* ignore */ }
+    }
+  });
   mainWindow.on('child-process-gone', (_e, details) => {
     console.error('[child-process-gone]', JSON.stringify(details));
   });
