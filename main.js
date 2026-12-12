@@ -1047,8 +1047,9 @@ async function walkMusicDir(dirPath, audioOut, cueOut, onProgress) {
       for (const entry of entries) {
         const fullPath = path.join(dirPath, entry.name);
         if (entry.isDirectory()) {
-          // 跳过隐藏目录
-          if (!entry.name.startsWith('.')) queue.push(fullPath);
+          // 跳过隐藏目录与 Windows 系统/回收站目录（$RECYCLE.BIN 里删过的歌会被误扫入曲库）
+          const dn = entry.name.toUpperCase();
+          if (!entry.name.startsWith('.') && dn !== '$RECYCLE.BIN' && dn !== 'SYSTEM VOLUME INFORMATION') queue.push(fullPath);
         } else if (entry.isFile()) {
           const ext = path.extname(entry.name).toLowerCase();
           if (SUPPORTED_EXTS.has(ext)) {
@@ -1197,6 +1198,11 @@ async function scanAudioFiles(dirPath, onProgress) {
   const audioFiles = [];
   const cueFiles = [];
   await walkMusicDir(dirPath, audioFiles, cueFiles, onProgress);
+
+  // 按 path 去重：多个音乐目录重叠时同一文件只收一次
+  const seenPaths = new Set();
+  const deduped = audioFiles.filter((p) => { const k = path.resolve(p); if (seenPaths.has(k)) return false; seenPaths.add(k); return true; });
+  audioFiles.length = 0; audioFiles.push(...deduped);
 
   // CUE 分轨：按整轨文件聚合虚拟轨
   const cueTracksByFile = new Map(); // audioPath -> [descriptor...]
@@ -1521,8 +1527,10 @@ const MusicMetaFetcher = {
       const meta = await mm.parseFile(filePath, { duration: false });
       const arr = meta.common && meta.common.lyrics;
       if (!Array.isArray(arr) || !arr.length) return null;
-      const text = arr.join('\n').trim();
-      if (text.length < 8) return null;
+      // v10 元素是对象 {text, ...}：取 text 字段（兼容旧版字符串）
+      const text = arr.map((l) => (l && typeof l === 'object') ? String(l.text || '') : String(l))
+        .filter(Boolean).join('\n').trim();
+      if (text.length < 8 || text.includes('[object Object]')) return null;
       const synced = lrcToSimplified(text);
       const plain = synced
         .split('\n')
@@ -4807,6 +4815,7 @@ ipcMain.handle('engine:play', async (_e, opts) => {
   // DSF/DFF（DSD）只有 mpv 能解码（symphonia 不支持）——强制走 mpv 引擎，
   // 非 DSD 曲目播放时自动恢复用户选择的引擎类型
   const extDsd = path.extname(file || '').toLowerCase() === '.dsf' || path.extname(file || '').toLowerCase() === '.dff';
+  if (extDsd) exclusive = false; // DSD→PCM 的采样率（176.4k/352.8k）独占协商易失败，DSD 一律共享模式输出
   if (extDsd && engineKind !== 'mpv') {
     setEngineKind('mpv', true);
     kindForcedByDsd = true;

@@ -1730,7 +1730,14 @@ import { scoreMvResults } from '../lib/match.mjs';
     function renderArtistDetail(name) {
       const items = playlistData.map((item, idx) => ({ item, idx }))
         .filter((x) => artistGroupKey((x.item.meta && x.item.meta.artist) || '未知歌手') === name);
-      if (!items.length) return;
+      if (!items.length) {
+        // 该歌手在当前曲库中已无歌曲：清空详情并显示空态，避免残留上一位歌手的内容
+        $('artist-detail-empty').style.display = '';
+        $('artists-detail').style.display = 'none';
+        const list = $('artist-detail-list');
+        if (list) list.innerHTML = '';
+        return;
+      }
       $('artist-detail-empty').style.display = 'none';
       $('artists-detail').style.display = 'block';
       $('artist-detail-name').textContent = name;
