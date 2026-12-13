@@ -3514,8 +3514,10 @@ import { scoreMvResults } from '../lib/match.mjs';
         renderFullscreenLyricsEmpty();
       }
 
-      // 如果没有元数据，请求（CUE 虚拟轨标签来自 CUE 表，不参与在线刮取）
-      if (!item.cue && !meta && !item._loading) {
+      // 没有元数据、或元数据存在但没有歌词时都请求一次（主进程只补读本地 .lrc/内嵌，不重复联网）
+      // 修复：以前 meta 缓存里歌词为空就永远不重读，导致后补的歌词一直不显示
+      const needsLyrics = meta && !(meta.lyrics && (meta.lyrics.syncedLyrics || meta.lyrics.plainLyrics));
+      if (!item.cue && (!meta || needsLyrics) && !item._loading) {
         requestMetaForFile(item.path, index);
       }
     }
